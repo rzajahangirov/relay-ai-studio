@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Relay AI Studio</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="studio-app" id="app">
+    <header class="studio-header">
+      <div class="header-row workspace-header">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="21" height="21" fill="none">
+            <path d="M4 15.5 9.5 10H15m-3 5.5h5l3.5-3.5M12 5.5h5l3.5 3.5" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg></span>
+          <div class="brand-copy">
+            <div class="brand-title">Relay AI Studio</div>
+            <div class="muted project-label" id="projectLabel" role="status">Connecting to workspace…</div>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button class="icon-btn" id="btnNewSession" title="New conversation (Ctrl+N)">New chat</button>
+          <button class="icon-btn header-icon" id="btnHistory" title="Conversation history" aria-label="Conversation history"><svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M3 8a7 7 0 1 1 .5 5m-.5-5V4m0 4h4m3-2v4l2.5 1.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button class="icon-btn header-icon" id="btnTheme" title="Toggle light or dark theme" aria-label="Toggle light or dark theme"><svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M10 3.2a6.8 6.8 0 1 0 6.8 6.8A5.4 5.4 0 0 1 10 3.2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg></button>
+        </div>
+      </div>
+    </header>
+
+    <nav class="tab-bar" role="tablist" aria-label="Studio views">
+      <button class="tab-btn active" id="nav-chat" data-tab="chat" role="tab">Chat</button>
+      <button class="tab-btn" id="nav-diff" data-tab="diff" role="tab">Review <span class="badge" id="diffBadge" style="display:none">0</span></button>
+      <button class="tab-btn" id="nav-agents" data-tab="agents" role="tab">Agents <span class="badge pulse" id="agentsBadge" style="display:none">0</span></button>
+      <button class="tab-btn" id="nav-usage" data-tab="usage" role="tab">Usage</button>
+      <button class="tab-btn" id="nav-settings" data-tab="settings" role="tab">Settings</button>
+    </nav>
+    <div class="quota-strip" id="quotaStrip" aria-label="Remaining quota"></div>
+
+    <!-- CHAT TAB -->
+    <section class="tab-pane active" id="pane-chat" role="tabpanel" aria-labelledby="nav-chat">
+      <div class="scroll-area" id="chatMessages" role="log" aria-label="Conversation"></div>
+      <div id="approvalHost" class="approval-host"></div>
+
+      <div class="composer-wrap" id="composerWrap">
+        <div id="composerAlert" role="status"></div>
+        <div class="chip-row" id="contextChips"></div>
+        <div class="chip-row" id="attachmentChips"></div>
+
+        <textarea
+          id="promptInput"
+          class="prompt-box"
+          aria-label="Message Relay AI Studio"
+          aria-controls="popupMenu"
+          aria-describedby="composerHelp"
+          aria-expanded="false"
+          placeholder="Ask Relay AI Studio…"
+        ></textarea>
+
+        <div class="composer-controls">
+          <div class="selection-controls">
+            <select id="modelSelect" hidden aria-label="Provider or model"></select>
+            <select id="reasoningSelect" hidden aria-label="Reasoning effort"></select>
+            <select id="permSelect" hidden aria-label="Permission mode"></select>
+            <button class="choice-trigger" data-choice-for="modelSelect" data-label="Model" aria-haspopup="dialog" aria-expanded="false">Model</button>
+            <button class="choice-trigger" data-choice-for="reasoningSelect" data-label="Effort" aria-haspopup="dialog" aria-expanded="false">Effort</button>
+            <button class="choice-trigger" data-choice-for="permSelect" data-label="Access" aria-haspopup="dialog" aria-expanded="false">Access</button>
+          </div>
+          <div class="permission-state muted" id="permissionState" role="status"></div>
+          <div class="control-group composer-actions">
+            <button class="icon-btn" id="btnAttach" title="Attach file, image, PDF, or folder">Attach</button>
+            <button class="icon-btn" id="btnAddActiveFile" title="Include active editor file or selection">Editor</button>
+            <span id="composerHelp" class="muted">Shift+Enter for a new line</span>
+            <span id="composerBusy" class="muted" role="status"></span>
+            <button class="btn btn-danger" id="btnStop" style="display:none" title="Stop and cancel active task">Stop</button>
+            <button class="btn btn-primary" id="btnSend" title="Send prompt (Enter / Ctrl+Enter)">Send</button>
+          </div>
+        </div>
+        <input type="file" id="hiddenFileInput" multiple hidden />
+      </div>
+    </section>
+
+    <!-- DIFF / CODE REVIEW TAB -->
+    <section class="tab-pane" id="pane-diff" role="tabpanel" aria-labelledby="nav-diff">
+      <div class="scroll-area" id="diffContainer"></div>
+    </section>
+
+    <!-- AGENTS / WORKERS TAB -->
+    <section class="tab-pane" id="pane-agents" role="tabpanel" aria-labelledby="nav-agents">
+      <div class="scroll-area" id="agentsContainer"></div>
+    </section>
+
+    <!-- USAGE DASHBOARD TAB -->
+    <section class="tab-pane" id="pane-usage" role="tabpanel" aria-labelledby="nav-usage">
+      <div class="scroll-area" id="usageContainer"></div>
+    </section>
+
+    <!-- SETTINGS TAB -->
+    <section class="tab-pane" id="pane-settings" role="tabpanel" aria-labelledby="nav-settings">
+      <div class="scroll-area" id="settingsContainer"></div>
+    </section>
+
+    <!-- HISTORY DRAWER -->
+    <div class="drawer-backdrop" id="historyDrawer">
+      <div class="drawer">
+        <div class="header-row">
+          <strong>Sessions & Checkpoints</strong>
+          <button class="icon-btn btn-sm" id="btnCloseHistory">Close</button>
+        </div>
+        <div class="header-row">
+          <input id="historySearch" class="compact-input" placeholder="Search conversations..." style="flex:1" />
+          <label class="muted" style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;">
+            <input type="checkbox" id="chkArchived" /> Archived
+          </label>
+        </div>
+        <div class="scroll-area" id="historyList" style="padding:0;"></div>
+      </div>
+    </div>
+  </div>
+  <div class="popup-menu" id="popupMenu" role="listbox" aria-label="Prompt suggestions"></div>
+  <dialog id="choiceDialog" class="choice-dialog" aria-labelledby="choiceTitle">
+    <div class="choice-header"><strong id="choiceTitle"></strong><button id="choiceClose" class="icon-btn" aria-label="Close choices">×</button></div>
+    <div id="choiceOptions" class="choice-options"></div>
+  </dialog>
+  <script src="app.js"></script>
+</body>
+</html>
