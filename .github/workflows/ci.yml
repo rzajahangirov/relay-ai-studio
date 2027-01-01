@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "release/**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  python-tests:
+    name: Python Tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Configure local Git identity for temp repo tests
+        run: |
+          git config --global user.name "Relay CI"
+          git config --global user.email "ci@relay-ai-studio.local"
+      - name: Verify package installation and CLI entry points
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+          relay-ai --help
+          ai-work --help
+      - name: Run Python unit and integration test suite
+        env:
+          PYTHONPATH: src:.
+        run: python -m unittest discover -s tests -v
+      - name: Check whitespace and diff hygiene
+        run: git diff --check
+
+  ui-and-extension-checks:
+    name: Shared UI & VS Code Extension Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run shared UI logic tests
+        run: node tests/ui/test_studio_ui.js
+      - name: Compile VS Code extension TypeScript and verify VSIX packaging
+        working-directory: extensions/vscode
+        run: |
+          npm install --no-audit --no-fund typescript
+          node compile.js
+          python package_vsix.py
+          test -f relay-ai-studio-*.vsix
