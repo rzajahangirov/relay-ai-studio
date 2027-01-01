@@ -703,23 +703,25 @@ def invalidate_account(provider):
     ACCOUNT_VIEWS.pop((str(RUNTIME), provider), None)
 
 
-def account_catalog(catalog, *, for_display=False):
+def account_catalog(catalog, *, for_display=False, ttl=300):
     if not catalog.get("accounts") and not for_display:
         return catalog
     result = deepcopy(catalog)
     for provider, groups in GROUPS.items():
         info = catalog.get("accounts", {}).get(provider, {})
         cached = ACCOUNT_VIEWS.get((str(RUNTIME), provider))
-        verified = cached and cached == info.get("observation") and time.time() - info.get("checked_at", 0) < 25
+        in_process = bool(cached and cached == info.get("observation"))
+        fresh = in_process and time.time() - info.get("checked_at", 0) < ttl
+        identity_ok = bool(info.get("fingerprint")) if provider == "codex" else True
         if info:
-            result["accounts"][provider]["verified_in_process"] = bool(verified and info.get("fingerprint"))
-        if verified and info.get("fingerprint"):
+            result["accounts"][provider]["verified_in_process"] = bool(fresh and info.get("fingerprint"))
+        if (in_process if for_display else fresh) and identity_ok:
             continue
         for group in groups:
             result["quotas"].pop(group, None)
             meta = result["usage"].setdefault(group, {})
             meta.update(observed_at=None, error=None)
-        if not verified and not for_display:
+        if not fresh and not for_display:
             result["models"] = [m for m in result["models"] if m["provider"] != provider]
             result["providers"][provider] = "account metadata unconfirmed"
     return result
@@ -736,9 +738,9 @@ def collect_catalog(config, client, refresh=False, providers=None):
 
     def due(source, name):
         info = source.get("accounts", {}).get(name, {})
-        unchecked = managed and (ACCOUNT_VIEWS.get((str(RUNTIME), name)) != info.get("observation") or
-                                 not info or time.time() - info.get("checked_at", 0) >= 25)
-        if unchecked and time.time() - info.get("checked_at", 0) >= 15:
+        if managed and info.get("observation") and ACCOUNT_VIEWS.get((str(RUNTIME), name)) != info.get("observation"):
+            return True
+        if managed and (not info or time.time() - info.get("checked_at", 0) >= ttl):
             return True
         return refresh_due(source, name, ttl, refresh, time.time())
 
@@ -752,7 +754,7 @@ def collect_catalog(config, client, refresh=False, providers=None):
                 break
             except WorkerError:
                 if time.monotonic() - start >= 25:
-                    return account_catalog(read_catalog()) if managed else read_catalog()
+                    return account_catalog(read_catalog(), ttl=ttl) if managed else read_catalog()
                 time.sleep(0.1)
         try:
             cached = read_catalog()
@@ -762,7 +764,7 @@ def collect_catalog(config, client, refresh=False, providers=None):
                 save(RUNTIME / "catalog.json", cached)
         finally:
             lock.__exit__()
-    return account_catalog(cached) if managed else cached
+    return account_catalog(cached, ttl=ttl) if managed else cached
 
 
 def refresh_catalog(client, catalog=None, targets=PROVIDERS):
@@ -779,7 +781,7 @@ def refresh_catalog(client, catalog=None, targets=PROVIDERS):
                     entries = catalog.setdefault("accounts", {})
                     previous = entries.get(name, {})
                     account = {**client.accounts.get(name, {}), "checked_at": time.time()}
-                    if previous.get("fingerprint") != account.get("fingerprint") or not account.get("fingerprint"):
+                    if previous.get("fingerprint") != account.get("fingerprint"):
                         catalog["models"] = [m for m in catalog["models"] if m["provider"] != name]
                         for group in GROUPS[name]:
                             catalog["quotas"].pop(group, None)
@@ -820,7 +822,7 @@ def record_usage_notification(config, limits):
     # account-scoped snapshot; an older worker must not overwrite a newer account.
     current = read_catalog()
     if "accounts" in current:
-        return quota_view(account_catalog(current, for_display=True), config)
+        return quota_view(account_catalog(current, for_display=True, ttl=config.get("quota_cache_seconds", 300)), config)
     if not sample.get("codex"):
         return quota_view(read_catalog(), config)
     try:

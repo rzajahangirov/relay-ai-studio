@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from relay_ai_studio import orchestrator as orch
 from relay_ai_studio.processes import WorkerError
-from relay_ai_studio.providers import Model, agy_quota, codex_quota
+from relay_ai_studio.providers import Clients, Model, agy_quota, codex_quota
 from relay_ai_studio.usage_cache import has_fresh_capacity, merge_probe, quota_view, refresh_due, routing_quotas
 
 
@@ -124,6 +124,77 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(agy["agy-claude"]["weekly"]["remaining"], 0)
         self.assertEqual(agy["agy-gemini"]["5h"]["remaining"], 90)
         self.assertNotIn("5h", agy["agy-claude"])
+
+    def test_managed_clients_preserve_agy_and_codex_quotas_within_ttl_and_on_invalidation(self):
+        class ManagedClients(Clients):
+            def __init__(self, home):
+                super().__init__({"codex": "C:/fake/codex.exe", "agy": "C:/fake/agy.exe"}, home)
+                self.calls = []
+
+            def discover_codex(self, usage):
+                self.calls.append("codex")
+                self.accounts["codex"] = {"fingerprint": "c" * 32, "observation": "obs-codex"}
+                return [Model("codex", "gpt-6-luna", "low")], {
+                    "codex": {"5h": {"remaining": 0, "reset": NOW + 900}, "weekly": {"remaining": 69, "reset": NOW + 9000}},
+                }
+
+            def discover_agy(self, usage):
+                self.calls.append("agy")
+                # Antigravity CLI 1.6.6 has no structured account ID (fingerprint=None)
+                self.accounts["agy"] = {"fingerprint": None, "observation": "obs-agy"}
+                return [
+                    Model("agy", "gemini-helium-low", "low"),
+                    Model("agy", "claude-sonnet-5-5-low", "low"),
+                ], {
+                    "agy-gemini": {"5h": {"remaining": 71.5, "reset": NOW + 900}, "weekly": {"remaining": 88.0, "reset": NOW + 9000}},
+                    "agy-claude": {"5h": {"remaining": 85.0, "reset": NOW + 900}, "weekly": {"remaining": 92.5, "reset": NOW + 9000}},
+                }
+
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory) / "runtime"
+            runtime.mkdir(parents=True)
+            with patch.object(orch, "RUNTIME", runtime), \
+                 patch.dict(orch.ACCOUNT_VIEWS, {}, clear=True), \
+                 patch.object(orch.time, "time", return_value=NOW) as clock:
+                client = ManagedClients(Path(directory))
+                # 1. Routing catalog preserves BOTH codex (0% 5h) and agy (fingerprint=None, 71.5% / 85% 5h)
+                routed = orch.collect_catalog(CONFIG, client, refresh=True)
+                view, summary = quota_view(routed, CONFIG, now=NOW + 1)
+                self.assertEqual(view["codex"]["5h"]["remaining"], 0)
+                self.assertEqual(view["agy-gemini"]["5h"]["remaining"], 71.5)
+                self.assertEqual(view["agy-gemini"]["5h"]["status"], "CURRENT")
+                self.assertEqual(view["agy-claude"]["5h"]["remaining"], 85.0)
+                self.assertEqual(view["agy-claude"]["5h"]["status"], "CURRENT")
+                self.assertEqual(summary["agy-gemini"]["status"], "CURRENT")
+                self.assertEqual(summary["agy-claude"]["status"], "CURRENT")
+                # Codex identity is verified; Antigravity identity remains unverified (no fake ID)
+                self.assertTrue(routed["accounts"]["codex"]["verified_in_process"])
+                self.assertFalse(routed["accounts"]["agy"]["verified_in_process"])
+
+                # 2. At t + 45s (> old 25s cutoff, < 300s TTL), cached display view stays CURRENT without re-probing
+                clock.return_value = NOW + 45
+                cached_display = orch.account_catalog(orch.read_catalog(), for_display=True, ttl=300)
+                view_45, _ = quota_view(cached_display, CONFIG, now=NOW + 45)
+                self.assertEqual(view_45["codex"]["weekly"]["status"], "CURRENT")
+                self.assertEqual(view_45["agy-gemini"]["5h"]["status"], "CURRENT")
+                self.assertEqual(view_45["agy-claude"]["weekly"]["status"], "CURRENT")
+                orch.collect_catalog(CONFIG, client, refresh=False)
+                self.assertEqual(client.calls, ["codex", "agy"])
+
+                # 3. After TTL (t + 305s), display view transitions cleanly to STALE (not UNAVAILABLE)
+                clock.return_value = NOW + 305
+                stale_display = orch.account_catalog(orch.read_catalog(), for_display=True, ttl=300)
+                view_305, _ = quota_view(stale_display, CONFIG, now=NOW + 305)
+                self.assertEqual(view_305["agy-gemini"]["5h"]["status"], "STALE")
+                self.assertEqual(view_305["agy-gemini"]["5h"]["remaining"], 71.5)
+
+                # 4. Mid-turn account invalidation immediately withholds codex quotas while keeping agy intact
+                clock.return_value = NOW + 50
+                orch.invalidate_account("codex")
+                invalidated = orch.account_catalog(orch.read_catalog(), for_display=True, ttl=300)
+                view_inv, _ = quota_view(invalidated, CONFIG, now=NOW + 50)
+                self.assertEqual(view_inv["codex"]["5h"]["status"], "UNAVAILABLE")
+                self.assertEqual(view_inv["agy-gemini"]["5h"]["status"], "CURRENT")
 
 
 if __name__ == "__main__":

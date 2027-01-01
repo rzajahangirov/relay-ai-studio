@@ -1223,10 +1223,11 @@ class StudioEngine:
                     force: bool = True) -> dict:
         """Read the shared catalog and optionally check authenticated provider quota."""
         self.config = orch.settings()
+        ttl = self.config.get("quota_cache_seconds", 300)
         cached = (orch.collect_catalog(self.config, self.client_factory(self.config), refresh=force,
                                        providers=providers) if refresh else orch.read_catalog())
         if self.native_adapters:
-            cached = orch.account_catalog(cached, for_display=True)
+            cached = orch.account_catalog(cached, for_display=True, ttl=ttl)
         quotas, metadata = quota_view(cached, self.config)
 
         # Group models by slug with exact discovered efforts
