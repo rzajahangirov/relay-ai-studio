@@ -29,7 +29,7 @@ from relay_ai_studio.relay_state import Performance, ProjectMemory, TaskJournal,
 from relay_ai_studio.supervisor import PROFILES, Supervisor, limits as supervisor_limits
 
 
-STUDIO_VERSION = "1.5.0-dev"
+STUDIO_VERSION = "1.5.0"
 
 IMAGE_MIMES = {
     "image/png": ".png",

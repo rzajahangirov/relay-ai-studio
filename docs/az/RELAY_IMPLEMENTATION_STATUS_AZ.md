@@ -36,7 +36,7 @@
 
 1. **Quraşdırma və lokal IDE smoke (0 AI token):**
    - `relay_release.py install` və ya `Install-RelayAI.ps1 -MigrateLegacy` ilə 1.4.0 backup-ı yaratmaq və 1.5.0 backend-ini yerləşdirmək.
-   - `relay-ai-studio-1.5.0-dev.vsix` (Antigravity IDE və VS Code) və `relay-ai-studio-intellij-1.5.0-dev.zip` (IntelliJ IDEA) paketlərini quraşdırmaq.
+   - `relay-ai-studio-1.5.0.vsix` (Antigravity IDE və VS Code) və `relay-ai-studio-intellij-1.5.0.zip` (IntelliJ IDEA) paketlərini quraşdırmaq.
    - `relay-ai status`, `relay-ai acp` handshake və IDE panel açılışını (Accounts, Memory, Analytics, Review, Usage) yoxlamaq.
 2. **İstəyə bağlı canlı provider smoke (yalnız əlavə təsdiqlə):**
    - Müvəqqəti Git reposunda 1 ədəd Antigravity `gemini-helium-low` read-only və ya tək fayl redaktəsi (minimal token, Codex çağırılmadan).

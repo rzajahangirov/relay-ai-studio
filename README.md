@@ -3,7 +3,7 @@
 **Relay AI Studio** is a local, privacy-focused, multi-provider AI development studio and orchestrator that brings **Codex** and **Antigravity** into **IntelliJ IDEA**, **Antigravity IDE**, **VS Code**, and **ACP-compatible IDEs** through a single shared backend.
 
 > **Status & Verification Transparency:**
-> - **Current `main` branch:** `1.5.0` (merged via PR #1 — includes isolated parallel Git worktrees, Global & Project Memory, Performance Analytics, account-aware native read-only Codex thread resume, Supervisor CLI, shared Settings UI, and Windows CI path validation fixes; latest published Git tag: `v1.4.0`).
+> - **Latest stable release:** `v1.5.0` (on `main` — isolated parallel Git worktrees, Global & Project Memory, Performance Analytics, account-aware native read-only Codex thread resume, Supervisor CLI, shared Settings UI, TTL-aware Antigravity & Codex quota freshness, and Windows CI path validation fixes).
 > - Core orchestration, parallel worktrees, scoped memory, performance analytics, ACP protocol, Studio JSON-RPC, permissions, Git diff/revert, migration, Node UI, and Chromium responsive UI tests (320 / 346 / 400 / 720 px) are verified locally with deterministic mocks and temporary Git repositories. Native IDE runtime and live multi-provider end-to-end execution require local authenticated provider CLIs.
 
 ---

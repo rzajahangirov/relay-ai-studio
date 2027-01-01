@@ -19,10 +19,24 @@ from relay_ai_studio.providers import AGY_FULL_ACCESS_LIMIT, FULL_ACCESS_MODE, C
 from relay_ai_studio.usage_cache import GROUPS, display_time, epoch, has_fresh_capacity, merge_probe, quota_view, refresh_due, routing_quotas
 
 
-HOME = Path(__file__).resolve().parent
+PACKAGE_DIR = Path(__file__).resolve().parent
+
+
+def _resolve_home() -> Path:
+    env_home = os.environ.get("RELAY_AI_HOME")
+    if env_home:
+        return Path(env_home).expanduser().resolve()
+    if (PACKAGE_DIR / "config.json").is_file():
+        return PACKAGE_DIR
+    from relay_ai_studio.migration import default_app_home
+    app_home = default_app_home()
+    return app_home if (app_home / "config.json").is_file() else PACKAGE_DIR
+
+
+HOME = _resolve_home()
 RUNTIME = HOME / "runtime"
 ACCOUNT_VIEWS = {}
-SCHEMA = HOME / "result.schema.json"
+SCHEMA = PACKAGE_DIR / "result.schema.json"
 GIT_EXE = None
 MAX_PROMPT = 12000
 PRIVATE = re.compile(

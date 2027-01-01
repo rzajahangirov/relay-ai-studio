@@ -11,14 +11,14 @@
 
 ## Paket yerləri (lokal build çıxışları)
 - **Backend paketi:** `src/relay_ai_studio/`
-- **VS Code / Antigravity VSIX:** `extensions/vscode/relay-ai-studio-1.5.0-dev.vsix`
-- **IntelliJ Plugin ZIP:** `extensions/intellij/dist/relay-ai-studio-intellij-1.5.0-dev.zip`
+- **VS Code / Antigravity VSIX:** `extensions/vscode/relay-ai-studio-1.5.0.vsix`
+- **IntelliJ Plugin ZIP:** `extensions/intellij/dist/relay-ai-studio-intellij-1.5.0.zip`
 
 ## Təsdiqdən sonra quraşdırma əmrləri
 ```powershell
 .\scripts\Install-RelayAI.ps1 -AddUserPath -InstallAgyAgents -MigrateLegacy -RegisterJetBrainsAcp
-& "$env:LOCALAPPDATA\Programs\Antigravity IDE\bin\antigravity-ide.cmd" --install-extension ".\extensions\vscode\relay-ai-studio-1.5.0-dev.vsix" --force
-& "$env:LOCALAPPDATA\Programs\Microsoft VS Code\bin\code.cmd" --install-extension ".\extensions\vscode\relay-ai-studio-1.5.0-dev.vsix" --force
+& "$env:LOCALAPPDATA\Programs\Antigravity IDE\bin\antigravity-ide.cmd" --install-extension ".\extensions\vscode\relay-ai-studio-1.5.0.vsix" --force
+& "$env:LOCALAPPDATA\Programs\Microsoft VS Code\bin\code.cmd" --install-extension ".\extensions\vscode\relay-ai-studio-1.5.0.vsix" --force
 ```
 
 ## Rollback (`relay_release.py`)

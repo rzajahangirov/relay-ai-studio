@@ -36,10 +36,11 @@ if ($LASTEXITCODE) { throw 'Python 3.11 or later is required.' }
 $bin = Join-Path $installRoot 'bin'
 $runtime = Join-Path $installRoot 'runtime'
 $srcDest = Join-Path $installRoot 'src\relay_ai_studio'
-$null = New-Item -ItemType Directory -Path $bin, $runtime, $srcDest -Force
+$uiDest = Join-Path $installRoot 'studio_ui'
+$null = New-Item -ItemType Directory -Path $bin, $runtime, $srcDest, $uiDest -Force
 
 Copy-Item -Path (Join-Path $repoRoot 'src\relay_ai_studio\*') -Destination $srcDest -Recurse -Force
-Copy-Item -Path (Join-Path $repoRoot 'src\relay_ai_studio\studio_ui') -Destination (Join-Path $installRoot 'studio_ui') -Recurse -Force
+Copy-Item -Path (Join-Path $repoRoot 'src\relay_ai_studio\studio_ui\*') -Destination $uiDest -Recurse -Force
 Copy-Item -Path (Join-Path $repoRoot 'config\agents\*') -Destination $installRoot -Force
 
 $utf8 = New-Object Text.UTF8Encoding($false)
@@ -96,7 +97,8 @@ if ($RegisterJetBrainsAcp) {
 
 if ($AddUserPath) {
     $before = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $exists = @($before -split ';' | Where-Object {
+    $parts = @($before -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $exists = @($parts | Where-Object {
         [Environment]::ExpandEnvironmentVariables($_.Trim().Trim('"')).TrimEnd('\') -ieq $bin
     }).Count -gt 0
     if (-not $exists) {
@@ -104,7 +106,19 @@ if ($AddUserPath) {
         if (-not (Test-Path -LiteralPath $backup)) {
             [IO.File]::WriteAllText($backup, [string]$before, $utf8)
         }
-        $after = if ([string]::IsNullOrEmpty($before)) { $bin } else { $before.TrimEnd(';') + ';' + $bin }
+        $legacyBin = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'RzaAI\bin'))
+        $reordered = New-Object System.Collections.Generic.List[string]
+        $inserted = $false
+        foreach ($entry in $parts) {
+            $expanded = [Environment]::ExpandEnvironmentVariables($entry.Trim().Trim('"')).TrimEnd('\')
+            if (-not $inserted -and $expanded -ieq $legacyBin) {
+                $reordered.Add($bin)
+                $inserted = $true
+            }
+            $reordered.Add($entry)
+        }
+        if (-not $inserted) { $reordered.Add($bin) }
+        $after = ($reordered -join ';')
         [Environment]::SetEnvironmentVariable('Path', $after, 'User')
         [IO.File]::WriteAllText((Join-Path $runtime 'user-path-added'), $bin, $utf8)
     }
