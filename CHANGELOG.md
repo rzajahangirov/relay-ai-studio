@@ -3,9 +3,9 @@
 All notable changes to **Relay AI Studio** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased] — `release/1.5.0-dev`
+## [Unreleased] — `1.5.0-dev` (on `main`)
 
-Development work verified on `release/1.5.0-dev` (not yet tagged as a stable release pending live installation and optional native IDE smoke testing):
+Merged onto `main` via PR #1 (`0525b8f`). Verified locally across Python unit/integration, Node UI, and Chromium responsive suites; kept untagged (`1.5.0-dev`) until live local installation and optional native IDE smoke verification are approved:
 
 - **Isolated Parallel Writes (`relay_worktree.py`):** Detached Git worktrees for non-overlapping `file_ownership` write subtasks, automatic overlap serialization, compare-before-write integration, atomic multi-file rollback on conflict, protection of user edits/staged/untracked files, and idempotent partial-patch recovery.
 - **Global & Project Memory (`relay_state.py`):** Separate `global` and `project` scopes, deduplication, topic conflict detection, source-hash stale/outdated detection, secret blocking, edit/remove/clear controls, and bounded (≤4 entries) prompt injection.
@@ -13,6 +13,8 @@ Development work verified on `release/1.5.0-dev` (not yet tagged as a stable rel
 - **Account-Aware Codex Recovery:** Verified account fingerprint checks, native read-only Codex `thread/resume` under the same verified account, mid-turn `account/updated` abort/invalidation, and safe portable fallback (including Antigravity where the CLI does not expose a structured account ID).
 - **Supervisor CLI & Task-ID Resume (`relay_cli.py`):** Direct `relay-ai supervisor --session-id <id>` and `relay-ai resume --task-id <id>` support.
 - **Settings UI:** Accounts, Global/Project Memory, and Performance Analytics panels across VS Code, Antigravity IDE, and IntelliJ IDEA.
+- **Windows Path Validation (`5c67c3a`):** Normalized project roots before path containment checks and project state keying on Windows, with regression test coverage.
+- **Licensing (`5560d73`):** Added `MIT License` (`LICENSE`).
 
 ---
 

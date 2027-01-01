@@ -52,8 +52,10 @@ flowchart TB
 | `processes.py` | Kernel-held `ProjectLock` and `OwnedProcess` (Windows Job Object `KILL_ON_JOB_CLOSE` / POSIX process group) ensuring zero orphaned worker trees. |
 | `studio_core.py` | Unified `StudioEngine`, `StudioServer`, `SessionStore`, `AttachmentManager`, `ContextManager`, `GitDiffManager`, `SettingsManager`, and 19 slash commands. |
 | `acp_server.py` | Standards-compliant ACP v1 JSON-RPC server (`initialize`, `session/new`, `session/load`, `session/prompt`, `session/request_permission`, `session/cancel`). |
-| `supervisor.py` | Model-driven Supervisor orchestration: strict JSON decision schema validation, DAG dependency checks, parallel read-only batches, write serialization (and detached Git worktrees in `1.5.0-dev`), evidence verification. |
-| `relay_state.py` | Per-project canonical `TaskJournal`, opt-in `ProjectMemory` (Global + Project in `1.5.0-dev`), and opt-in `Performance` analytics. |
+| `supervisor.py` | Model-driven Supervisor orchestration: strict JSON decision schema validation, DAG dependency checks, parallel read-only batches, isolated parallel writes, and evidence verification. |
+| `relay_worktree.py` | Detached Git worktrees for non-overlapping parallel write subtasks, automatic overlap serialization, compare-before-write integration, atomic multi-file rollback, and safe cleanup. |
+| `relay_state.py` | Per-project canonical `TaskJournal`, separated `Global` & `Project` memory scopes (deduplication, conflict & source-hash stale detection), and opt-in `Performance` analytics. |
+| `relay_cli.py` | Terminal bridge connecting `relay-ai supervisor --session-id` and `relay-ai resume --task-id` directly to `StudioEngine` and interactive approvals. |
 | `usage_cache.py` | Freshness-aware quota windows (`CURRENT`, `STALE`, `UNAVAILABLE`), account-scoped snapshots, and backoff tracking. |
 | `migration.py` | Non-destructive migration from legacy `%LOCALAPPDATA%\RzaAI` to `%LOCALAPPDATA%\RelayAIStudio` and JetBrains `acp.json` registration. |
 | `relay_release.py` | Atomic source deployment with pre-deploy backup, active task-lock checks, and SHA-256 verified rollback. |
