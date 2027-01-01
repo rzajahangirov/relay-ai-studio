@@ -1,0 +1,37 @@
+<idea-plugin>
+    <id>com.relayai.studio</id>
+    <name>Relay AI Studio</name>
+    <version>1.4.0</version>
+    <vendor url="https://github.com/rzajahangirov/relay-ai-studio">Relay AI Studio</vendor>
+    <resource-bundle>messages.RelayStudioBundle</resource-bundle>
+    <description><![CDATA[
+        <b>Relay AI Studio</b> provides an IDE-native graphical interface for the local relay-ai backend
+        (Codex + Antigravity automatic routing, quota dashboard, attachments, interactive permissions,
+        visual code review diffs, worker controls, and session management).
+    ]]></description>
+    <idea-version since-build="242"/>
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow
+                id="Relay AI Studio"
+                anchor="right"
+                icon="/icons/relay-studio.svg"
+                factoryClass="com.relayai.studio.RelayStudioToolWindowFactory"/>
+    </extensions>
+
+    <actions>
+        <action id="RelayAiStudio.AskSelection"
+                class="com.relayai.studio.AskSelectionAction"
+                text="Ask Relay About Selection"
+                description="Send the selected code to Relay AI Studio">
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+        </action>
+        <action id="RelayAiStudio.ReviewFile"
+                class="com.relayai.studio.ReviewFileAction"
+                text="Review File in Relay"
+                description="Run a read-only code review of the current file in Relay AI Studio">
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+        </action>
+    </actions>
+</idea-plugin>

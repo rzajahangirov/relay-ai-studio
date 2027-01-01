@@ -1,0 +1,2 @@
+"""Relay AI Studio — local multi-provider AI orchestration backend."""
+__version__ = "1.4.0"

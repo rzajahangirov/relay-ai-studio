@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "relay-ai-studio"
+version = "1.4.0"
+description = "Local multi-provider AI orchestration studio and ACP server for Codex and Antigravity."
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [
+  { name = "rzajahangirov" }
+]
+keywords = ["ai", "orchestrator", "acp", "codex", "antigravity", "ide", "developer-tools"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Software Development :: Build Tools",
+]
+
+[project.urls]
+Homepage = "https://github.com/rzajahangirov/relay-ai-studio"
+Repository = "https://github.com/rzajahangirov/relay-ai-studio.git"
+Issues = "https://github.com/rzajahangirov/relay-ai-studio/issues"
+
+[project.scripts]
+relay-ai = "relay_ai_studio.orchestrator:main"
+ai-work = "relay_ai_studio.orchestrator:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+relay_ai_studio = ["result.schema.json", "studio_ui/*"]

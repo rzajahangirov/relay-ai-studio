@@ -1,0 +1,119 @@
+{
+  "name": "relay-ai-studio",
+  "displayName": "Relay AI Studio",
+  "description": "Local multi-provider AI development studio and orchestrator for Codex and Antigravity.",
+  "version": "1.4.0",
+  "publisher": "relay-ai",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rzajahangirov/relay-ai-studio.git"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "ai",
+    "orchestrator",
+    "relay",
+    "codex",
+    "antigravity",
+    "acp"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onView:relayAiStudio.chatView",
+    "onCommand:relayAiStudio.openPanel",
+    "onCommand:relayAiStudio.askSelection",
+    "onCommand:relayAiStudio.reviewFile",
+    "onCommand:relayAiStudio.attachFile"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "relay-ai-studio",
+          "title": "Relay AI Studio",
+          "icon": "media/relay-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "relay-ai-studio": [
+        {
+          "type": "webview",
+          "id": "relayAiStudio.chatView",
+          "name": "Relay AI Studio"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "relayAiStudio.openPanel",
+        "title": "Relay AI Studio: Open Panel"
+      },
+      {
+        "command": "relayAiStudio.askSelection",
+        "title": "Relay AI Studio: Ask About Selection"
+      },
+      {
+        "command": "relayAiStudio.reviewFile",
+        "title": "Relay AI Studio: Review Current File"
+      },
+      {
+        "command": "relayAiStudio.attachFile",
+        "title": "Relay AI Studio: Attach File or Folder"
+      },
+      {
+        "command": "relayAiStudio.restartBackend",
+        "title": "Relay AI Studio: Restart Orchestrator Backend"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "relayAiStudio.openPanel",
+        "key": "ctrl+alt+r",
+        "mac": "cmd+alt+r"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "relayAiStudio.askSelection",
+          "when": "editorHasSelection",
+          "group": "navigation@90"
+        },
+        {
+          "command": "relayAiStudio.reviewFile",
+          "group": "navigation@91"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Relay AI Studio",
+      "properties": {
+        "relayAiStudio.executablePath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional absolute path to the Relay AI Studio CLI launcher (relay-ai / ai-work). Auto-detected when left blank."
+        },
+        "relayAiStudio.uiDir": {
+          "type": "string",
+          "default": "",
+          "description": "Optional override path to the shared Relay AI Studio UI directory."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "node compile.js",
+    "package": "python package_vsix.py"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.7.0"
+  }
+}

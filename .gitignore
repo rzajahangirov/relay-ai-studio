@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+
+# Node / VS Code extension build outputs
+node_modules/
+extensions/vscode/out/
+extensions/vscode/*.vsix
+extensions/vscode/media/studio_ui/
+
+# IntelliJ plugin build outputs
+extensions/intellij/build/
+extensions/intellij/dist/
+*.jar
+*.zip
+*.exe
+
+# Local runtime, secrets, user sessions, memory & backups (NEVER commit)
+runtime/
+backups/
+config.json
+python-path.txt
+.env
+.env.*
+*.pem
+*.key
+*.log
+*.tmp
+*.lock
+*.stop
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
