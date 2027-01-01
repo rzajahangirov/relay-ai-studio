@@ -2,6 +2,7 @@
 from collections import Counter
 from datetime import datetime, timezone
 import hashlib
+from pathlib import Path
 import re
 import time
 from uuid import uuid4
@@ -67,14 +68,62 @@ class TaskJournal:
 class ProjectMemory:
     """Project-only user facts and local observations with a bounded prompt selection."""
 
-    def __init__(self, directory):
+    KINDS = ("stack", "architecture", "convention", "preference", "business-rule", "decision", "known-issue",
+             "verified-solution", "completed-work", "pending-work", "note")
+
+    def __init__(self, directory, root=None, scope="project"):
         self.directory = directory
+        self.root = root
+        self.scope = scope
         self.path = directory / "memory.json"
 
     def get(self):
         from relay_ai_studio.orchestrator import load
 
         return {"enabled": False, "entries": [], **(load(self.path, {}) or {})}
+
+    def fingerprint(self, reference):
+        from relay_ai_studio.orchestrator import SECRET_PATH
+
+        if not self.root or not reference or SECRET_PATH.search(reference):
+            return None
+        component = Path(reference)
+        path = (self.root / component).resolve()
+        if component.is_absolute() or not path.is_relative_to(self.root) or not path.is_file() or (
+                (self.root / component).is_symlink() or path.stat().st_size > 1_000_000):
+            return None
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    @staticmethod
+    def normalized(value):
+        return " ".join(value.casefold().split())
+
+    def view(self):
+        state = self.get()
+        items = [dict(entry) for entry in state["entries"]]
+        topics = {}
+        for item in items:
+            item.setdefault("kind", "note")
+            item.setdefault("topic", "")
+            item.setdefault("verification", item.get("confidence", "user-confirmed"))
+            item["status"] = "current"
+            source_hash = item.get("source_hash")
+            if source_hash:
+                try:
+                    unchanged = self.fingerprint(item.get("source")) == source_hash
+                except OSError:
+                    unchanged = False
+                if not unchanged:
+                    item["status"] = "outdated"
+            topic = self.normalized(item["topic"])
+            if topic and item["status"] == "current":
+                topics.setdefault((item["kind"], topic), []).append(item)
+        for group in topics.values():
+            if len({self.normalized(item["text"]) for item in group}) > 1:
+                for item in group:
+                    item["status"] = "conflict"
+        return {**state, "scope": self.scope, "entries": items}
 
     def update(self, action, payload):
         from relay_ai_studio.orchestrator import private, save, SECRET_PATH
@@ -88,17 +137,36 @@ class ProjectMemory:
             elif action in {"add", "edit"}:
                 text = payload.get("text")
                 source = payload.get("source", "user")
+                kind = payload.get("kind", "note")
+                topic = payload.get("topic", "")
                 if not isinstance(text, str) or not text.strip() or len(text) > 800 or private(text):
                     raise WorkerError("Memory requires safe project information of up to 800 characters.")
                 if not isinstance(source, str) or len(source) > 180 or private(source) or SECRET_PATH.search(source):
                     raise WorkerError("Memory source may not identify a protected path.")
+                if kind not in self.KINDS or not isinstance(topic, str) or len(topic) > 96 or private(topic):
+                    raise WorkerError("Invalid memory category or topic.")
+                if self.scope == "global" and (source != "user" or kind not in {"preference", "convention", "note"}):
+                    raise WorkerError("Global memory accepts explicit user preferences and conventions, without project sources.")
+                source_hash = self.fingerprint(source) if source != "user" else None
+                if source != "user" and not source_hash:
+                    raise WorkerError("Use an existing, safe project-relative source.")
                 identity = safe_id(payload["id"]) if action == "edit" else uuid4().hex
                 old = next((entry for entry in entries if entry["id"] == identity), None)
                 if action == "edit" and old is None:
                     raise WorkerError("Memory entry not found.")
+                duplicate = next((entry for entry in entries if entry["id"] != identity and
+                                  entry.get("kind", "note") == kind and
+                                  self.normalized(entry.get("topic", "")) == self.normalized(topic) and
+                                  self.normalized(entry["text"]) == self.normalized(text)), None)
                 entry = {"id": identity, "text": text.strip(), "source": source, "confidence": "user-confirmed",
-                         "persistent": payload.get("persistent") is True, "updated": time.time()}
-                if old is not None:
+                         "persistent": payload.get("persistent") is True, "updated": time.time(),
+                         "created": old.get("created", old.get("updated", time.time())) if old else time.time(),
+                         "kind": kind, "topic": topic.strip(), "verification": "user-confirmed", "source_hash": source_hash}
+                if duplicate:
+                    duplicate["persistent"] = duplicate.get("persistent") or entry["persistent"]
+                    if old:
+                        entries.remove(old)
+                elif old is not None:
                     entries[entries.index(old)] = entry
                 elif len(entries) < 120:
                     entries.append(entry)
@@ -114,20 +182,22 @@ class ProjectMemory:
             else:
                 raise WorkerError("Unsupported memory action.")
             save(self.path, state)
-            return state
+            return self.view()
 
     def relevant(self, objective):
-        state = self.get()
+        state = self.view()
         if not state["enabled"]:
             return []
         terms = set(re.findall(r"[\w.-]{3,}", objective.lower()))
         ranked = []
         for entry in state["entries"]:
+            if entry["status"] != "current":
+                continue
             match = len(terms.intersection(re.findall(r"[\w.-]{3,}", entry["text"].lower())))
             if match or entry.get("persistent"):
                 ranked.append((match, entry.get("persistent", False), entry["updated"], entry))
         ranked.sort(key=lambda item: item[:3], reverse=True)
-        return [{k: entry[k] for k in ("text", "source", "confidence")} for *_, entry in ranked[:4]]
+        return [{k: entry[k] for k in ("text", "source", "confidence", "kind")} for *_, entry in ranked[:4]]
 
     def observe(self, root):
         """Record detected manifest files only. Do not learn arbitrary model statements."""
@@ -142,16 +212,51 @@ class ProjectMemory:
                 return
             by_id = {entry["id"]: entry for entry in state["entries"]}
             changed = False
+            signs.update({"AGENTS.md": "Repository agent conventions file", ".editorconfig": "Editor conventions file",
+                          "docs/architecture.md": "Architecture documentation file"})
             for name, category in signs.items():
                 candidate = root / name
                 key = hashlib.sha256(("manifest:" + name).encode()).hexdigest()[:24]
-                if candidate.is_file() and not candidate.is_symlink() and key not in by_id and len(by_id) < 120:
+                mark = self.fingerprint(name)
+                if mark and key not in by_id and len(by_id) < 120:
                     by_id[key] = {"id": key, "text": f"{category} was detected.", "source": name,
-                                  "confidence": "observed-file", "persistent": False, "updated": time.time()}
+                                  "confidence": "observed-file", "verification": "observed-file",
+                                  "kind": "architecture" if name.startswith("docs/") else
+                                          "convention" if name in {"AGENTS.md", ".editorconfig"} else "stack",
+                                  "source_hash": mark, "persistent": False, "updated": time.time(), "created": time.time()}
                     changed = True
             if changed:
                 state["entries"] = list(by_id.values())
                 save(self.path, state)
+
+    def observe_task(self, state, plan):
+        from relay_ai_studio.orchestrator import private, save
+
+        if not self.get()["enabled"]:
+            return
+        checkpoint = state.get("supervisor_status")
+        verified = checkpoint == "completed_verified"
+        pending = checkpoint in {"partial", "blocked", "waiting_for_quota"}
+        if not (verified or pending):
+            return
+        objective = state.get("task", "")[:300]
+        if not objective or private(objective):
+            return
+        with ProjectLock(self.directory / "memory.lock"):
+            saved = self.get()
+            if not saved["enabled"]:
+                return
+            identity = "task-" + safe_id(state["id"])
+            entries = [entry for entry in saved["entries"] if entry["id"] != identity]
+            if len(entries) >= 120:
+                return
+            now = time.time()
+            entries.append({"id": identity, "text": objective, "source": f"checkpoint:{state['id']}",
+                            "kind": "completed-work" if verified else "pending-work", "topic": "",
+                            "confidence": "observed" if verified else "checkpoint",
+                            "verification": "test-evidence" if verified else "checkpoint",
+                            "persistent": False, "created": now, "updated": now})
+            save(self.path, {**saved, "entries": entries})
 
 
 class Performance:
@@ -164,7 +269,7 @@ class Performance:
     def get(self):
         from relay_ai_studio.orchestrator import load
 
-        return {"enabled": False, "days": {}, **(load(self.path, {}) or {})}
+        return {"enabled": False, "days": {}, "feedback": {}, **(load(self.path, {}) or {})}
 
     def update(self, enabled=None, reset=False):
         from relay_ai_studio.orchestrator import save
@@ -176,10 +281,11 @@ class Performance:
                 data["enabled"] = enabled is True
             if reset:
                 data["days"] = {}
+                data["feedback"] = {}
             save(self.path, data)
             return data
 
-    def record(self, model, role, category, status, duration, verified=False):
+    def record(self, model, role, category, status, duration, verified=False, *, tests=(), corrections=0, tokens=None):
         from relay_ai_studio.orchestrator import save
 
         with ProjectLock(self.directory / "performance.lock"):
@@ -199,8 +305,35 @@ class Performance:
                                             "permission", "provider failure", "changes_requested"} else "other"
             bucket["outcomes"][outcome] = bucket["outcomes"].get(outcome, 0) + 1
             bucket["verified"] += int(verified)
+            bucket["test_passed"] = bucket.get("test_passed", 0) + sum(e.get("exit_code") == 0 for e in tests)
+            bucket["test_failed"] = bucket.get("test_failed", 0) + sum(
+                type(e.get("exit_code")) is int and e["exit_code"] != 0 for e in tests)
+            bucket["corrections"] = bucket.get("corrections", 0) + max(0, min(corrections, 20))
+            valid = {k: v for k, v in (tokens or {}).items()
+                     if k in {"inputTokens", "cachedInputTokens", "outputTokens"} and type(v) is int and 0 <= v <= 10_000_000}
+            if valid:
+                sampled = bucket.setdefault("provider_last_samples", {"count": 0})
+                sampled["count"] += 1
+                for kind, count in valid.items():
+                    sampled[kind] = sampled.get(kind, 0) + count
             data["days"] = dict(sorted(data["days"].items())[-30:])
             save(self.path, data)
+
+    def feedback(self, task, model, rating):
+        from relay_ai_studio.orchestrator import save
+
+        task = safe_id(task)
+        if rating not in {"helpful", "needs-work"}:
+            raise WorkerError("Unknown model feedback rating.")
+        with ProjectLock(self.directory / "performance.lock"):
+            data = self.get()
+            if not data["enabled"]:
+                raise WorkerError("Enable local model statistics before providing feedback.")
+            feedback = data["feedback"]
+            feedback[task] = {"model": model.pin, "rating": rating, "timestamp": time.time()}
+            data["feedback"] = dict(sorted(feedback.items(), key=lambda item: item[1]["timestamp"])[-240:])
+            save(self.path, data)
+            return data["feedback"][task]
 
     def hints(self, models):
         data = self.get()
@@ -218,11 +351,48 @@ class Performance:
                 if pin not in allowed:
                     continue
                 seen[pin] += bucket["count"]
-                sample = observations.setdefault(pin, [0.0, 0.0, 0.0])
+                sample = observations.setdefault(pin, [0.0, 0.0, 0.0, 0])
                 outcome = bucket["outcomes"]
                 sample[0] += weight * bucket["verified"]
                 sample[1] += weight * (outcome.get("failed", 0) + outcome.get("changes_requested", 0))
                 sample[2] += weight * outcome.get("timeout", 0)
-        return {pin: {"samples": seen[pin], "weighted_verified": round(a, 2),
-                      "weighted_failed_or_review": round(b, 2), "weighted_timeouts": round(c, 2)}
-                for pin, (a, b, c) in observations.items() if seen[pin] >= 5}
+                sample[3] += outcome.get("completed", 0) + outcome.get("failed", 0) + outcome.get("changes_requested", 0)
+        result = {}
+        for pin, (verified, failures, timeouts, quality_samples) in observations.items():
+            if seen[pin] < 5:
+                continue
+            operator = [f for f in data["feedback"].values() if f["model"] == pin and
+                        time.time() - f["timestamp"] <= 30 * 86400]
+            result[pin] = {"samples": seen[pin], "quality_samples": quality_samples,
+                           "confidence": "cold-start" if quality_samples < 5 else "medium" if quality_samples < 15 else "higher",
+                           "weighted_verified": round(verified, 2), "weighted_failed_or_review": round(failures, 2),
+                           "weighted_timeouts": round(timeouts, 2),
+                           "helpful_feedback": sum(f["rating"] == "helpful" for f in operator),
+                           "needs_work_feedback": sum(f["rating"] == "needs-work" for f in operator)}
+        return result
+
+    def analytics(self):
+        data = self.get()
+        rows = {}
+        for series in data["days"].values():
+            for key, item in series.items():
+                pin, role, category = key.split("|", 2)
+                provider, model, effort = pin.split(":")
+                row = rows.setdefault(key, {"provider": provider, "model": model, "effort": effort, "role": role,
+                                           "category": category, "outcomes": {}, "samples": 0, "seconds": 0,
+                                           "verified": 0, "test_passed": 0, "test_failed": 0, "corrections": 0,
+                                           "provider_last_samples": {}})
+                row["samples"] += item["count"]
+                for field in ("seconds", "verified", "test_passed", "test_failed", "corrections"):
+                    row[field] += item.get(field, 0)
+                for key2, count in item["outcomes"].items():
+                    row["outcomes"][key2] = row["outcomes"].get(key2, 0) + count
+                for key2, count in item.get("provider_last_samples", {}).items():
+                    target = row["provider_last_samples"]
+                    target[key2] = target.get(key2, 0) + count
+        for row in rows.values():
+            quality = sum(row["outcomes"].get(key, 0) for key in ("completed", "failed", "changes_requested"))
+            row["verified_completion_rate"] = round(row["verified"] / quality, 4) if quality else None
+            row["average_seconds"] = round(row["seconds"] / row["samples"], 2)
+        return {"enabled": data["enabled"], "rows": sorted(rows.values(), key=lambda row: -row["samples"])[:120],
+                "feedback": data["feedback"]}

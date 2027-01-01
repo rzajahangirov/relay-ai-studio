@@ -29,7 +29,7 @@ from relay_ai_studio.relay_state import Performance, ProjectMemory, TaskJournal,
 from relay_ai_studio.supervisor import PROFILES, Supervisor, limits as supervisor_limits
 
 
-STUDIO_VERSION = "1.4.0"
+STUDIO_VERSION = "1.5.0-dev"
 
 IMAGE_MIMES = {
     "image/png": ".png",
@@ -105,7 +105,7 @@ def available_efforts(raw_models, session):
 
 
 def supervisor_config(previous, patch):
-    if not isinstance(patch, dict) or set(patch) - {"model", "profile", "providers", "limits"}:
+    if not isinstance(patch, dict) or set(patch) - {"model", "profile", "providers", "limits", "native_resume"}:
         raise WorkerError("Invalid Supervisor configuration.")
     config = {**(previous or {}), **patch}
     if config.get("model"):
@@ -119,6 +119,8 @@ def supervisor_config(previous, patch):
         raise WorkerError("Unknown or invalid Supervisor provider consent.")
     if "limits" in config:
         config["limits"] = supervisor_limits(config["limits"])
+    if "native_resume" in config and type(config["native_resume"]) is not bool:
+        raise WorkerError("Native Codex continuation requires an explicit boolean setting.")
     return config
 
 SLASH_COMMANDS = [
@@ -1259,7 +1261,8 @@ class StudioEngine:
             "usage_timezone": "Asia/Baku",
             "routing_quotas": routing_quotas(cached, self.config),
             "weekly_reserve_percent": self.config.get("weekly_reserve_percent", 15),
-            "accounts": {p: {"identity": "verified" if a.get("fingerprint") else "unavailable",
+            "accounts": {p: {"identity": "verified" if a.get("verified_in_process") else
+                                         "previous observation" if a.get("fingerprint") else "unavailable",
                              "label": a.get("fingerprint", "")[:8] if a.get("fingerprint") else "",
                              "checked_at": display_time(a.get("checked_at"))}
                          for p, a in cached.get("accounts", {}).items()},
@@ -2027,6 +2030,10 @@ class StudioEngine:
                 quotas, usage = quota_view(orch.read_catalog(), self.config)
             self.emit_event(session_id, "quota_update", {"quotas": quotas, "usage": usage})
             return
+        if kind == "account-change":
+            self.emit_event(session_id, "account_update", {})
+            self.queue_usage_refresh(session_id, ("codex",))
+            return
         if kind == "plan":
             steps = fields.get("steps") or [ln.strip() for ln in safe_text.splitlines() if ln.strip()]
             run["plan_steps"] = steps
@@ -2362,15 +2369,27 @@ class StudioServer:
         if method == "studio/supervisor/control":
             return self.engine.supervisor_action(params["session_id"], params["action"], params.get("value"))
         if method in {"studio/memory/get", "studio/memory/update"}:
-            memory = ProjectMemory(orch.directory_for(self.engine.root))
-            return memory.get() if method.endswith("/get") else memory.update(params["action"], params)
+            scope = params.get("scope", "project")
+            if scope not in {"global", "project"}:
+                raise WorkerError("Select project or global memory.")
+            memory = (ProjectMemory(studio_root() / "global", scope="global") if scope == "global" else
+                      ProjectMemory(orch.directory_for(self.engine.root), root=self.engine.root))
+            return memory.view() if method.endswith("/get") else memory.update(params["action"], params)
         if method in {"studio/performance/get", "studio/performance/update"}:
             performance = Performance(orch.directory_for(self.engine.root))
             if method.endswith("/get"):
-                return performance.get()
+                return performance.analytics()
             if params.get("reset") and params.get("confirm") is not True:
                 raise WorkerError("Confirm resetting local observations.")
             return performance.update(params.get("enabled"), params.get("reset") is True)
+        if method == "studio/performance/feedback":
+            directory = orch.directory_for(self.engine.root)
+            task = TaskJournal(directory).get(params["task_id"], params["session_id"])
+            plan = task.get("supervisor_plan") if task else None
+            if not plan or task["status"] != "completed" or not plan.get("supervisor_model"):
+                raise WorkerError("Feedback requires a completed Supervisor task in this session.")
+            model = Model(plan["supervisor_provider"], plan["supervisor_model"], plan["supervisor_effort"])
+            return Performance(directory).feedback(task["id"], model, params.get("rating"))
         if method == "studio/session/checkpoint":
             s = self.engine.sessions.get(self.engine.root, params["session_id"])
             if not s:
