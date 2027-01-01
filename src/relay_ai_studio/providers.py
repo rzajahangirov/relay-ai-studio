@@ -36,6 +36,14 @@ def account_fingerprint(account, home):
         raise WorkerError("Local account fingerprint salt is unavailable.")
     identity = identity.strip().lower() + "|" + str(account.get("planType") or "")
     return hmac.new(key, identity.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+
+
+def codex_identity(reply):
+    """Use only identity provided by account/read, never a credential cache."""
+    account = dict(reply.get("account") or {})
+    if isinstance(reply.get("userId"), str) and reply["userId"]:
+        account["accountId"] = reply["userId"]
+    return account
 FULL_ACCESS_MODE = "full-access"
 AGY_FULL_ACCESS_LIMIT = (
     "Antigravity Gemini/Claude cannot use Relay Full Access. "
@@ -287,7 +295,7 @@ class Clients:
 
             call("initialize", {"clientInfo": {"name": "relay-ai-studio", "version": "1.0"}})
             p.send('{"method":"initialized","params":{}}')
-            account = call("account/read", {"refreshToken": False}).get("account") or {}
+            account = codex_identity(call("account/read", {"refreshToken": False}))
             if account.get("type") != "chatgpt":
                 raise WorkerError("Codex ChatGPT login unavailable.")
             self.accounts["codex"] = {"fingerprint": account_fingerprint(account, self.home),
