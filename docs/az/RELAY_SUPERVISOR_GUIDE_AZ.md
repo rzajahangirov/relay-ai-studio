@@ -1,27 +1,17 @@
-# Relay Supervisor guide
+# Relay Supervisor bələdçisi (1.5.0)
 
 1. Chat composer-də **Supervisor** seçin.
-2. **Supervisor Model** və **Supervisor Effort** ilə native katalog modelini seçin. Standard model seçiminiz ayrıca qalır.
-3. **Economy**, **Balanced** və ya **Quality** seçin. Default Balanced modelə az xərc və yoxlama arasında tarazlıq tapşırır. Economy model çağırışlarını və effort-u azaltmağa, Quality imkan olduqda ayrıca review və faktiki testə üstünlük verir.
-4. Access mode seçin, task-ı yazın və göndərin. Göndərilən plan və progress Chat və **Agents** panelində görünür.
-5. **Settings → Supervisor and provider consent** bölməsində cross-provider scope, session budgets və yeni chat default-larını dəyişin. Razılıq həmin sessiya üçün tələb olunur.
+2. **Supervisor Model**, **Supervisor Effort** və **Economy / Balanced / Quality** profilini təyin edin.
+3. **Settings → Supervisor and provider consent** bölməsində cross-provider icazəsini, sessiya büdcələrini və read-only Codex **Native Resume** seçimini tənzimləyin.
 
-Supervisor əvvəlcə read-only araşdırır və model qərarına uyğun minimal subtask-lar yaradır. İcra edərkən davamlı model prosesini açıq saxlamır. Fərqli mərhələlərdə qərar, review, düzəliş və replan üçün ayrıca çağırış edilir. Etibarsız qərara yalnız bir bounded repair cəhdi var. Bloklanmış və ya natamam iş checkpoint-də qalır.
+## Paralel worktree izolyasiyası
 
-| Büdcə | Default |
-| --- | --- |
-| Ümumi model çağırışı | 6 |
-| Supervisor çağırışı | 3 |
-| Worker çağırışı | 4 |
-| Paralel read-only worker | 2 |
-| Düzəliş və replan | Hər birinə 1 |
-| Worker / ümumi timeout | 240 / 900 saniyə |
-| Əlavə weekly reserve | 0%, Standard config reserve-i yenə tətbiq olunur |
+- Müstəqil `file_ownership` siyahısına malik yazma subtask-ları `relay_worktree.py` vasitəsilə ayrı **detached Git worktree**-lərdə paralel icra olunur.
+- Eyni fayla toxunan subtask-lar (`overlapping file_ownership`) avtomatik serializasiya olunur (`serialized_with`) — heç vaxt eyni anda çalışdırılmır.
+- İnteqrasiya **compare-before-write** prinsipi ilə aparılır: əsas iş sahəsində istifadəçinin paralel redaktəsi, staged dəyişiklik və ya fayl silinməsi aşkarlanarsa inteqrasiya dayanır, əsas fayllar qorunur (çoxfayllı qismən uğursuzluqda atomik rollback edilir) və izolyasiya olunmuş worktree yoxlama üçün saxlanılır.
+- Staged baseline, submodules, custom absolute deny qaydaları və ya Git filter-ləri olduqda Relay avtomatik və təhlükəsiz şəkildə ardıcıl (sequential) əsas workspace rejiminə düşür.
 
-Worker sayı plan, retry və correction ilə büdcədən çıxılır. Profil sabit model reytinqi yaratmır. Supervisor real model/effort variantlarını, freshness, reset, reserve və yerli statistik müşahidələri alır. Worker çatdıqda yeni plan yalnız qalan budget daxilində qəbul edilir.
+## Memory və Statistik Adaptive Routing
 
-**Agents** bölməsində plan, queued/active/completed/failed subtask, provider, model, effort, dependencies, duration, permission və müşahidə olunan evidence görünür. **Pause at safe point** hazırkı batch-i təhlükəsiz bitirib gözləyir. **Stop agent** yalnız seçilən worker-ə, **Cancel Task** bütün task-a aiddir. **Resume checkpoint**, **Retry subtask**, **Reassign model** checkpoint-in icra edilmədiyi halda işləyir. Aktiv Chat **Steer** mətni növbəti Supervisor qərarına əlavə edir.
-
-**Verified** mövcud test evidence-i və qəbul meyarlarının model tərəfindən qiymətləndirilməsi deməkdir. Modelin öz cavabından saxta test statusu yaradılmır. Tamamlansa da uyğun real test evidence-i olmayan task **completed_unverified** qala bilər.
-
-**Project memory and model observations** default söndürülüdür. Project note yaza, redaktə edə, persistent işarələyə, silə və təmizləyə bilərsiniz. Yandırıldıqda mövcud manifest kimi konkret lokal müşahidələr saxlanır. Local model statistics ayrıca opt-in-dir və minimum 5 müşahidədən sonra recency ilə çəkiləndirilmiş prior evidence verir. Statistics reset chat və task tarixçəsini silmir.
+- **Global Memory** yalnız açıq user `preference`, `convention` və `note` qeydlərini qəbul edir (layihə fayl yolları bloklanır). **Project Memory** layihəyə bağlı mənbə hash-i (`source_hash`) saxlayır; mənbə fayl dəyişdikdə qeyd `outdated`, eyni mövzuda zidd qeydlər olduqda `conflict` işarələnir və prompt-a daxil edilmir.
+- **Performance Analytics** yalnız real ölçülmüş nəticələri toplayır (quota/timeout kimi infrastruktur xətaları keyfiyyət faizindən ayrı saxlanılır). Minimum 5 keyfiyyət nümunəsi toplandıqdan sonra recency-weighted statistik müşahidələr Supervisor qərar prompt-una ötürülür; kifayət qədər nümunə olmayan modellər `cold-start` kimi qalır.

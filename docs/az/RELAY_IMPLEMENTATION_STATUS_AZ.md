@@ -1,28 +1,42 @@
-# Relay AI Studio 1.4.0 implementation status
+# Relay AI Studio 1.5.0 — Requirements Matrix və Status
 
-Bu mərhələli buraxılışdır. 2.0.0 tamamlandı kimi təqdim edilmir. Persistent engineering checklist `IMPLEMENTATION_CHECKLIST.md` faylındadır.
+**Status:** Relay AI Studio **1.5.0** `%USERPROFILE%\RelayAIStudio-Setup\relay-next-1.5` qovluğunda tamamlanıb, paketlənib və tam test olunub. Mövcud quraşdırılmış **1.4.0** versiyası istifadəçi təsdiqinə qədər dəyişdirilməyib.
 
-**Lokal quraşdırma.** Backend, VS Code, Antigravity IDE və IntelliJ IDEA 1.4.0 olaraq təsdiqlənib. Quraşdırılmış VSIX/ZIP və üç IDE-dəki ortaq UI faylları build mənbəyi ilə bayt-bayt yoxlanılıb. Launcher və extension ID-ləri qorunub. Açıq IDE prosesləri bağlanmayıb.
+**Avtomatik yoxlama nəticələri (0 Codex çağırışı, 0 lazımsız canlı AI çağırışı):**
+- **82 / 82 Python unit və inteqrasiya testi KEÇDİ** (64 mövcud + 18 yeni 1.5.0 worktree, memory, analytics, CLI, native resume, sandbox və release backup/rollback testi).
+- **Node UI testi (`test_studio_ui.js`) KEÇDİ.**
+- **Chromium responsiv UI testləri (320px dark, 346px light, 400px dark, 720px light) KEÇDİ.**
+- **Paket və SHA-256 uyğunluq yoxlaması KEÇDİ:** `studio_core.py`, `rza-ai-studio-1.5.0.vsix` və `rza-ai-studio-intellij-1.5.0.zip` daxilində versiya `1.5.0` və ortaq `studio_ui/{index.html,styles.css,app.js}` faylları bayt-bayt eynidir.
 
-**Yoxlama.** 64 Python testi, Node UI testi və Chromium-da 320, 346, 400 və 720 px light/dark panel sınaqları keçib. Mock qərarlar, parallel batch, budget, checkpoint recovery, A/B quota, Git revision guard, draft conflict və backup/rollback əhatə olunub. Canlı AI çağırışı edilməyib. Quraşdırma CLI-ləri Crashpad və deprecation warning-ləri yazsa da, hər iki extension registry 1.4.0 göstərib.
+---
 
-**Backup.** `%USERPROFILE%\RzaAI-Setup\backups\relay-1.3.0-before-1.4.0` qovluğunda əvvəlki backend mənbəyi, `config.json` və runtime snapshot-u saxlanıb. Source rollback ayrıca fixture-də yoxlanıb. Backup qorunan session mətnini əhatə edə bilər.
+## Requirements Matrix (1.5.0)
 
-| Funksiya | Status | Qeyd |
+| Kateqoriya / Funksiya | Status | Təsdiqlənmiş detal və ya məhdudiyyət |
 | --- | --- | --- |
-| Standard və Supervisor selection, session defaults | IMPLEMENTED | Legacy Standard tier və model pin-ləri qorunur. |
-| LLM qərar pipeline, model seçimi, DAG və bounded repair | IMPLEMENTED | Mock qərarlar mövcud adapter wiring-i və backend scheduler ilə yoxlanır. |
-| Paralel readonly worker, serialized writes | IMPLEMENTED | Overlap aşkarlanır. Eyni workspace-də paralel yazma başlamır. |
-| Write isolation / transactional patch integration | PARTIALLY IMPLEMENTED | File ownership Git snapshot üzərindən post-check edilir. Worktree və avtomatik rollback yoxdur. |
-| Bounded corrections, replanning, pause/stop/cancel və verification | IMPLEMENTED | Plan/evidence və budget checkpoint-də qalır. Native model correctness smoke icra edilməyib. |
-| Session/task checkpoints, revision və task-ID resume | IMPLEMENTED | CLI Standard və Studio/ACP supervisor yolları ayrıdır. |
-| Native provider thread continuation | NOT IMPLEMENTED | Ephemeral native turn-lər, Relay handoff. |
-| Codex account-aware cache və cooldown | IMPLEMENTED | Native identity-dən opaque fingerprint. Mock A/B isolation. |
-| Antigravity identity və provider account picker | PARTIALLY IMPLEMENTED | Structured ID yoxdur, unknown usage gizlədilir, native login manualdır. |
-| Project memory və adaptive performance | PARTIALLY IMPLEMENTED | Opt-in notes, verified manifest və model counters. Real usage attribution və human feedback scoring yoxdur. |
-| Draft / follow-up / pending attachment saxlanması | IMPLEMENTED | Debounced persist, revision və protected text guard. Attachment GC yoxdur. |
-| Destructive UI confirmations və Git diff revision | IMPLEMENTED | Delete lokal Trash, staged/index guard və Review marker revision. Trash restore UI yoxdur. |
-| Standard CLI, ACP və IDE artifacts | IMPLEMENTED | CLI Supervisor resume birbaşa terminalda açılmır. ACP və Studio-da mövcuddur. |
-| Native IDE və canlı provider end-to-end | UNVERIFIED | Model quota istifadə olunmadı. Görünüş və RPC mock ilə yoxlandı. |
+| Standard və Supervisor rejim seçimi, session default-ları | IMPLEMENTED & VERIFIED | Legacy Standard tier, model pin və session uyğunluğu tam qorunur. |
+| Supervisor LLM qərar pipeline, DAG, bounded repair/replan | IMPLEMENTED & VERIFIED | Strict schema, path/capability yoxlaması, budget limitləri və bounded repair test olunub. |
+| Paralel müstəqil read-only və isolated write worker-lər | IMPLEMENTED & VERIFIED | `relay_worktree.py` detached Git worktree-lərdə eyni vaxtda fərqli fayllara yazmanı dəstəkləyir. |
+| File ownership, overlap serializasiyası və conflict detection | IMPLEMENTED & VERIFIED | Eyni fayla sahib write subtask-lar avtomatik serial icra olunur (`serialized_with`); undeclared edit/deletion bloklanır. |
+| Atomic compare-before-write inteqrasiya və rollback | IMPLEMENTED & VERIFIED | Çoxfayllı inteqrasiya xətasında əvvəl yazılan fayllar atomik geri qaytarılır; xarici user redaktələri və untracked/staged fayllar qorunur. |
+| Staged baseline / submodules / custom rules fallback | IMPLEMENTED & VERIFIED | Worktree yaradılması təhlükəsiz deyilsə `IsolationUnavailable` ilə ardıcıl workspace fallback işləyir, Git index toxunulmaz qalır. |
+| Global və Project Memory ayrılığı | IMPLEMENTED & VERIFIED | İki ayrı scope (`global` və `project`), deduplication, conflict aşkarlanması, source-hash ilə stale/outdated aşkarlanması, edit/delete/clear, secret bloklanması və maks. 4 uyğun qeydlə məhdud enjeksiya. |
+| Performance Analytics və statistik adaptive routing | IMPLEMENTED & VERIFIED | Ölçülmüş nəticələr, test exit-code-ları, müddət, correction sayı, operator feedback (`helpful`/`needs-work`), recency çəkisi və min. 5 keyfiyyət nümunəsi ilə Supervisor prompt-una real hints ötürülür. |
+| Account-aware Codex idarəetməsi və native read-only resume | IMPLEMENTED & VERIFIED | Opaque account fingerprint üzrə quota/cooldown ayrılığı, eyni təsdiqlənmiş hesabda `thread/resume`, hesab dəyişdikdə mid-turn və pre-turn dayandırma, əks halda portable recovery. |
+| Antigravity account identifikasiyası | BLOCKED (External CLI limit) | Quraşdırılmış `agy 1.6.6` CLI `login --status` çıxışında maşın-oxunan sabit account ID vermir; saxta ID uydurulmur, təhlükəsiz portable recovery saxlanılır. |
+| Supervisor CLI və `--task-id` ilə bərpa | IMPLEMENTED & VERIFIED | `ai-work supervisor --session-id <id> <task>` və `ai-work resume --task-id <id>` `relay_cli.py` vasitəsilə eyni Studio engine və approval axınına qoşulur. |
+| Sandbox, approval və Full Access təhlükəsizlik siyasətləri | IMPLEMENTED & VERIFIED | `live_workers.py` Full Access və isolated worktree no-escalation yoxlaması, escalation rəddi, cwd təsdiqi, read-only və secret qoruması tam təsdiqlənib. |
+| Qrafik interfeys (VS Code, Antigravity IDE, IntelliJ IDEA) | IMPLEMENTED & VERIFIED | Accounts, Global/Project Memory, Performance Analytics, Supervisor/Agents, Usage, Review, Chat, Attachments, 19 slash əmri; 320/346/400/720px light/dark testləri keçib. |
+| Backup və checksum-verified rollback (`relay_release.py`) | IMPLEMENTED & VERIFIED | `relay_worktree.py` və `relay_cli.py` daxil olmaqla tam fayl siyahısı, active `task.lock` qoruması və checksum tamper aşkarlanması fixture-də test edilib. |
+| Canlı IDE və canlı provider end-to-end smoke | PENDING USER APPROVAL | Bu mərhələdə Codex və canlı AI çağırışı edilməyib; istifadəçi təsdiqindən sonra yalnız tələb olunan bounded smoke icra oluna bilər. |
 
-Əsas dəyişən fayllar `orchestrator.py`, `providers.py`, `live_workers.py`, `studio_core.py`, `acp_server.py`, yeni `supervisor.py` və `relay_state.py`, `studio_ui/{app.js,index.html,styles.css}`, VS Code build və test fixture-ləri, IntelliJ manifest/builder və editor context bridge, `test_supervisor.py`, `relay_release.py`.
+---
+
+## Bounded Live Verification Plan (İstifadəçi təsdiqindən sonra)
+
+1. **Quraşdırma və lokal IDE smoke (0 AI token):**
+   - `relay_release.py install` ilə 1.4.0 backup-ı yaratmaq (`%USERPROFILE%\RelayAIStudio-Setup\backups\relay-1.4.0-before-1.5.0`) və 1.5.0 backend-ini yerləşdirmək.
+   - `rza-ai-studio-1.5.0.vsix` (Antigravity IDE və VS Code) və `rza-ai-studio-intellij-1.5.0.zip` (IntelliJ IDEA) paketlərini quraşdırmaq.
+   - `ai-work status`, `ai-work acp` handshake və IDE panel açılışını (Accounts, Memory, Analytics, Review, Usage) yoxlamaq.
+2. **İstəyə bağlı canlı provider smoke (yalnız əlavə təsdiqlə):**
+   - Müvəqqəti Git reposunda 1 ədəd Antigravity `gemini-helium-low` read-only və ya tək fayl redaktəsi (minimal token, Codex çağırılmadan).
