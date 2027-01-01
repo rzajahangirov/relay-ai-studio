@@ -229,12 +229,15 @@ window.addEventListener("DOMContentLoaded", () => exercise().catch((error) => {
 """
 
 
-def fixture_edition(temp, edition):
+def fixture_edition(temp, edition, before_vsix=None):
     dest = temp / edition
     dest.mkdir()
     for name in ("index.html", "app.js", "styles.css"):
         if edition == "before":
-            with ZipFile(ROOT / "dist" / "rza-ai-studio-1.1.0.vsix") as archive:
+            vsix_path = before_vsix or next(sorted((ROOT / "extensions" / "vscode").glob("relay-ai-studio-*.vsix")), None)
+            if vsix_path is None or not Path(vsix_path).is_file():
+                raise FileNotFoundError("Pass --before-vsix <path-to-vsix> when capturing before/after screenshots.")
+            with ZipFile(vsix_path) as archive:
                 entry = next(item for item in archive.namelist() if item.endswith("/" + name))
                 data = archive.read(entry)
         else:
@@ -263,6 +266,7 @@ def main():
     parser.add_argument("--chrome", type=Path, default=Path(os.environ["ProgramFiles"]) /
                         "Google" / "Chrome" / "Application" / "chrome.exe")
     parser.add_argument("--screenshots", type=Path)
+    parser.add_argument("--before-vsix", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="relay-browser-", ignore_cleanup_errors=True) as name:
         temp = Path(name)
@@ -277,7 +281,7 @@ def main():
             assert 'data-preview="pass"' in dump, dump
             print(f"Chromium {width}px {theme}: picker, modes, consent, multiline, paste/drop, sessions, quota and Settings passed.")
         if args.screenshots:
-            before = fixture_edition(temp, "before")
+            before = fixture_edition(temp, "before", args.before_vsix)
             args.screenshots.mkdir(parents=True, exist_ok=True)
             for edition, path in (("before", before), ("after", after)):
                 for view, theme in (("chat", "dark"), ("usage", "light")):

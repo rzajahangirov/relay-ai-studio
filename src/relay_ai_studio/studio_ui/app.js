@@ -1126,7 +1126,7 @@
 
       <div class="card">
         <div class="card-title"><span>Installed Skills (${skills.length}) & MCP Servers (${mcps.length})</span></div>
-        <div class="muted">Read-only inspection. Remote MCP connectors stay disabled inside isolated RzaAI workers for safety.</div>
+        <div class="muted">Read-only inspection. Remote MCP connectors stay disabled inside isolated Relay AI Studio workers for safety.</div>
         <div class="chip-row">${skills.map((s) => `<span class="chip">${esc(s.name)} <span class="muted">${esc(s.scope)}</span></span>`).join("") || '<span class="muted">No skills detected.</span>'}</div>
         <div class="chip-row">${mcps.map((m) => `<span class="chip">MCP: ${esc(m.name)} <span class="muted">${esc(m.source)}</span></span>`).join("") || '<span class="muted">No MCP servers detected.</span>'}</div>
       </div>

@@ -357,7 +357,7 @@ class Terminal:
                 if not self.contains_private(command) and not any(ord(c) < 32 for c in command):
                     self.input.clear()
                     print(command, flush=True)
-                self.output("handoff", "Review the native request in Antigravity. Resume RzaAI after closing it.")
+                self.output("handoff", "Review the native request in Antigravity. Resume Relay AI Studio after closing it.")
             else:
                 self.output("handoff", "No stopped Antigravity approval handoff in this terminal.")
         elif cmd == "/exit":
