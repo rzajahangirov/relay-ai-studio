@@ -1,11 +1,14 @@
 """Subscription-backed CLI adapters and the local routing table."""
 from dataclasses import dataclass
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
 import re
 import time
 import tomllib
+import uuid
 
 from processes import OwnedProcess, WorkerError
 
@@ -14,6 +17,25 @@ TOKEN = re.compile(r"[a-z0-9][a-z0-9._-]{0,70}")
 EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 EFFORTS = frozenset(EFFORT_ORDER)
 PROVIDERS = ("codex", "agy")
+
+
+def account_fingerprint(account, home):
+    identity = account.get("accountId") or account.get("email")
+    if not isinstance(identity, str) or not identity.strip():
+        return None
+    folder = home / "runtime"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "account-salt"
+    try:
+        with path.open("xb") as stream:
+            stream.write(os.urandom(32))
+    except FileExistsError:
+        pass
+    key = path.read_bytes()
+    if len(key) != 32:
+        raise WorkerError("Local account fingerprint salt is unavailable.")
+    identity = identity.strip().lower() + "|" + str(account.get("planType") or "")
+    return hmac.new(key, identity.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
 FULL_ACCESS_MODE = "full-access"
 AGY_FULL_ACCESS_LIMIT = (
     "Antigravity Gemini/Claude cannot use Relay Full Access. "
@@ -232,6 +254,7 @@ class Clients:
         self.home = home
         self.usage_errors = {}
         self.deny_paths = ()
+        self.accounts = {}
 
     def path(self, provider):
         value = Path(self.paths[provider])
@@ -266,6 +289,8 @@ class Clients:
             account = call("account/read", {"refreshToken": False}).get("account") or {}
             if account.get("type") != "chatgpt":
                 raise WorkerError("Codex ChatGPT login unavailable.")
+            self.accounts["codex"] = {"fingerprint": account_fingerprint(account, self.home),
+                                      "observation": uuid.uuid4().hex}
             models = []
             cursor = None
             for _ in range(4):
@@ -297,6 +322,8 @@ class Clients:
         code, _, _ = self.command("agy", ["--no-server", "login", "--status"], self.home)
         if code:
             raise WorkerError("Antigravity Google login unavailable.")
+        # The installed status command has no documented structured account identity.
+        self.accounts["agy"] = {"fingerprint": None, "observation": uuid.uuid4().hex}
         code, output, _ = self.command("agy", ["--no-server", "models"], self.home)
         if code:
             raise WorkerError("Antigravity model catalog unavailable.")

@@ -741,6 +741,18 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .usage-amounts strong { color: var(--rza-fg); }
 .usage-times { color: var(--rza-fg-muted); font-size: 11px; overflow-wrap: anywhere; }
 .permission-state { font-size: 11px; overflow-wrap: anywhere; }
+.execution-row { display: flex; align-items: center; gap: 8px; justify-content: space-between; min-width: 0; }
+.mode-switch { display: inline-flex; gap: 3px; min-width: 0; }
+.mode-switch [aria-pressed="true"] { color: var(--rza-accent); border-color: var(--rza-accent); }
+.supervisor-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.supervisor-controls > select { min-width: 0; max-width: 100%; }
+.supervisor-step { overflow-wrap: anywhere; }
+.supervisor-step + .supervisor-step { border-top: 1px solid var(--rza-border); padding-top: 8px; }
+.supervisor-setting { display: block; margin-block: 5px; }
+.supervisor-setting input[type=number] { width: 96px; }
+.action-dialog { width: min(360px, calc(100% - 24px)); color: var(--rza-fg); background: var(--rza-bg);
+  border: 1px solid var(--rza-border); border-radius: 8px; }
+.action-dialog::backdrop { background: #080a153d; }
 .permission-state[data-status="blocked"] { color: var(--rza-warn); }
 .permission-confirmation { display: grid; gap: 12px; padding: 10px; }
 .permission-confirmation p { margin: 0; }

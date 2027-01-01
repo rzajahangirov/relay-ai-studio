@@ -25,9 +25,11 @@ import orchestrator as orch
 from processes import ProjectLock, WorkerError
 from providers import AGY_FULL_ACCESS_LIMIT, FULL_ACCESS_MODE, Clients, EFFORT_ORDER, Model, PROVIDERS, percent, route, safe_env
 from usage_cache import GROUPS, display_time, quota_view, routing_quotas
+from relay_state import Performance, ProjectMemory, TaskJournal, safe_id
+from supervisor import PROFILES, Supervisor, limits as supervisor_limits
 
 
-STUDIO_VERSION = "1.3.0"
+STUDIO_VERSION = "1.4.0"
 
 IMAGE_MIMES = {
     "image/png": ".png",
@@ -68,6 +70,9 @@ DEFAULT_PERMISSION_MODES = {m["id"] for m in PERMISSION_MODES if not m.get("sess
 
 
 def full_access_unavailable(session):
+    if session.get("execution_mode") == "supervisor":
+        pin = (session.get("supervisor") or {}).get("model") or ""
+        return AGY_FULL_ACCESS_LIMIT if pin.startswith("agy:") else None
     scope = session.get("provider_scope", "auto")
     model = session.get("model") or ""
     return AGY_FULL_ACCESS_LIMIT if scope.startswith("agy") or model.startswith("agy:") else None
@@ -98,6 +103,24 @@ def available_efforts(raw_models, session):
     discovered = {model.effort for model in session_models(raw_models, session)}
     return [effort for effort in EFFORT_ORDER if effort in discovered]
 
+
+def supervisor_config(previous, patch):
+    if not isinstance(patch, dict) or set(patch) - {"model", "profile", "providers", "limits"}:
+        raise WorkerError("Invalid Supervisor configuration.")
+    config = {**(previous or {}), **patch}
+    if config.get("model"):
+        orch.validate_pin(config["model"])
+    elif "model" in config and config["model"] is not None:
+        raise WorkerError("Select a valid Supervisor model pin.")
+    if config.get("profile", "balanced") not in PROFILES:
+        raise WorkerError("Unknown Supervisor optimization profile.")
+    providers = config.get("providers", [])
+    if not isinstance(providers, list) or len(providers) > len(PROVIDERS) or any(p not in PROVIDERS for p in providers):
+        raise WorkerError("Unknown or invalid Supervisor provider consent.")
+    if "limits" in config:
+        config["limits"] = supervisor_limits(config["limits"])
+    return config
+
 SLASH_COMMANDS = [
     {"name": "help", "description": "Show all available Relay AI Studio commands", "usage": "/help", "category": "General", "local": True},
     {"name": "model", "description": "Show or switch model/provider (auto, codex, agy-gemini, agy-claude, or provider:slug:effort)", "usage": "/model [auto|codex|agy-gemini|agy-claude|ID]", "category": "Model", "local": True},
@@ -115,7 +138,7 @@ SLASH_COMMANDS = [
     {"name": "new", "description": "Start a new conversation session", "usage": "/new [title]", "category": "Session", "local": True},
     {"name": "history", "description": "List or search conversation history for this project", "usage": "/history [query]", "category": "Session", "local": True},
     {"name": "export", "description": "Export the current conversation as Markdown or JSON", "usage": "/export [markdown|json]", "category": "Session", "local": True},
-    {"name": "resume", "description": "Resume an interrupted or paused project checkpoint", "usage": "/resume", "category": "Workflow", "local": False},
+    {"name": "resume", "description": "Resume this session's checkpoint by its optional task ID", "usage": "/resume [task-id]", "category": "Workflow", "local": False},
     {"name": "cancel", "description": "Cancel the active task and terminate owned worker processes", "usage": "/cancel", "category": "Workers", "local": True},
     {"name": "settings", "description": "Open or inspect Relay AI Studio settings", "usage": "/settings", "category": "General", "local": True},
 ]
@@ -129,6 +152,8 @@ DEFAULT_STUDIO_PREFS = {
     "context_max_chars": 32000,
     "custom_rules": {"allow_paths": [], "deny_paths": []},
     "theme": "auto",
+    "default_execution_mode": "standard",
+    "default_supervisor": {},
 }
 
 
@@ -647,6 +672,9 @@ class GitDiffManager:
                 "removed": removed,
                 "diff": diff_text[:60000],
                 "hunks": GitDiffManager.parse_hunks(diff_text),
+                "revision": hashlib.sha256((xy + "\0" + rel + "\0" + diff_text + "\0" + (
+                    str(abs_path.stat().st_mtime_ns) if abs_path.is_file() else "")).encode(
+                        "utf-8", errors="surrogatepass")).hexdigest(),
             })
 
         summary = f"{len(files)} file(s) changed, +{total_added} -{total_removed}" if files else "Working tree clean."
@@ -776,6 +804,9 @@ class SessionStore:
             "checkpoints": [],
             "last_task_id": None,
             "reviewed_files": [],
+            "revision": 0,
+            "execution_mode": prefs.get("default_execution_mode", "standard"),
+            "supervisor": dict(prefs.get("default_supervisor") or {}),
         }
         orch.save(self._session_path(root, sid), session)
         return session
@@ -784,8 +815,14 @@ class SessionStore:
         return orch.load(self._session_path(root, session_id), None)
 
     def save_session(self, root: Path, session: dict) -> dict:
-        session["updated"] = utc_now()
-        orch.save(self._session_path(root, session["id"]), session)
+        path = self._session_path(root, session["id"])
+        with ProjectLock(path.with_suffix(".lock")):
+            previous = orch.load(path, None)
+            if previous is None or previous.get("revision", 0) != session.get("revision", 0):
+                raise WorkerError("This session changed in another view. Reload it and retry the operation.")
+            session["updated"] = utc_now()
+            session["revision"] = previous.get("revision", 0) + 1
+            orch.save(path, session)
         return session
 
     def list(self, root: Path, include_archived: bool = False, query: str = "") -> list[dict]:
@@ -838,10 +875,13 @@ class SessionStore:
 
     def delete(self, root: Path, session_id: str) -> bool:
         path = self._session_path(root, session_id)
-        if path.is_file():
-            path.unlink()
-            return True
-        return False
+        with ProjectLock(path.with_suffix(".lock")):
+            if path.is_file():
+                trash = studio_root() / "trash" / project_key(root)
+                trash.mkdir(parents=True, exist_ok=True)
+                os.replace(path, trash / f"{path.stem}-{uuid.uuid4().hex}.json")
+                return True
+            return False
 
     def add_checkpoint(self, root: Path, session: dict, reason: str, task_id: str | None = None) -> dict:
         ensure_git_configured()
@@ -1002,6 +1042,17 @@ class SettingsManager:
                 sp["custom_rules"] = {"allow_paths": allow, "deny_paths": deny}
             if "theme" in incoming and incoming["theme"] in {"auto", "dark", "light"}:
                 sp["theme"] = incoming["theme"]
+            if "default_execution_mode" in incoming:
+                if incoming["default_execution_mode"] not in ("standard", "supervisor"):
+                    raise WorkerError("Choose Standard or Supervisor.")
+                sp["default_execution_mode"] = incoming["default_execution_mode"]
+            if "default_supervisor" in incoming:
+                # Provider consent always belongs to an individual session.
+                profile = supervisor_config(sp.get("default_supervisor"), incoming["default_supervisor"])
+                profile.pop("providers", None)
+                sp["default_supervisor"] = profile
+            if sp["default_execution_mode"] == "supervisor" and not sp["default_supervisor"].get("model"):
+                raise WorkerError("Select a default Supervisor model before opting new sessions into Supervisor.")
             config["studio"] = sp
         orch.save(orch.HOME / "config.json", config)
         return SettingsManager.get_settings(root)
@@ -1079,6 +1130,12 @@ class StudioControl(LiveControl):
         self._write_approval_event = threading.Event()
         self._write_approval_decision: str | None = None
         self._approval_timeout = approval_timeout
+        self.supervisor = None
+
+    def send(self, action, value):
+        if self.supervisor and action in {"approval", "steer", "pause", "stop"}:
+            return self.supervisor.action(action, value)
+        return super().send(action, value)
 
     def request_write_approval(self, task: str, root: str) -> str:
         if self.session_approved_writes:
@@ -1124,6 +1181,7 @@ class StudioEngine:
     def __init__(self, cwd: Path | None = None, client_factory=None, event_callback=None):
         self.config = orch.settings()
         ensure_git_configured(self.config)
+        self.native_adapters = client_factory is None
         self.cwd = (cwd or Path.cwd()).resolve()
         self.root = orch.project_root(self.cwd)
         self.client_factory = client_factory or (lambda cfg: Clients(cfg["paths"], orch.HOME))
@@ -1165,6 +1223,8 @@ class StudioEngine:
         self.config = orch.settings()
         cached = (orch.collect_catalog(self.config, self.client_factory(self.config), refresh=force,
                                        providers=providers) if refresh else orch.read_catalog())
+        if self.native_adapters:
+            cached = orch.account_catalog(cached, for_display=True)
         quotas, metadata = quota_view(cached, self.config)
 
         # Group models by slug with exact discovered efforts
@@ -1199,6 +1259,10 @@ class StudioEngine:
             "usage_timezone": "Asia/Baku",
             "routing_quotas": routing_quotas(cached, self.config),
             "weekly_reserve_percent": self.config.get("weekly_reserve_percent", 15),
+            "accounts": {p: {"identity": "verified" if a.get("fingerprint") else "unavailable",
+                             "label": a.get("fingerprint", "")[:8] if a.get("fingerprint") else "",
+                             "checked_at": display_time(a.get("checked_at"))}
+                         for p, a in cached.get("accounts", {}).items()},
         }
 
     def queue_usage_refresh(self, session_id: str, providers=PROVIDERS) -> None:
@@ -1325,11 +1389,28 @@ class StudioEngine:
             }
 
         if "allow_cross_provider" in updates:
-            session["allow_cross_provider"] = bool(updates["allow_cross_provider"])
+            if type(updates["allow_cross_provider"]) is not bool:
+                raise WorkerError("Cross-provider consent must be explicitly true or false.")
+            session["allow_cross_provider"] = updates["allow_cross_provider"]
+
+        if "execution_mode" in updates:
+            mode = updates["execution_mode"]
+            if mode not in ("standard", "supervisor"):
+                raise WorkerError("Choose Standard or Supervisor.")
+            session["execution_mode"] = mode
+        if "supervisor" in updates:
+            config = supervisor_config(session.get("supervisor"), updates["supervisor"])
+            if config.get("model") and "model" in updates["supervisor"] and config["model"] not in models_by_pin:
+                raise WorkerError("Supervisor model or effort is not in the discovered catalog.")
+            session["supervisor"] = config
+        if session.get("permission_mode") == FULL_ACCESS_MODE and (
+                {"permission_mode", "execution_mode", "supervisor"}.intersection(updates)) and full_access_unavailable(session):
+            raise WorkerError(AGY_FULL_ACCESS_LIMIT)
 
         with self._lock:
-            if "permission_mode" in updates and session_id in self._active_runs:
-                raise WorkerError("Finish or stop the current task before changing its permission mode.")
+            protective = {"permission_mode", "execution_mode", "supervisor", "allow_cross_provider"}
+            if protective.intersection(updates) and session_id in self._active_runs:
+                raise WorkerError("Pause or finish the current task before changing execution settings.")
             self.sessions.save_session(self.root, session)
         self.emit_event(session_id, "session_update", {"session": self._public_session(session)})
         if previous_selection != (session.get("provider_scope"), session.get("model")):
@@ -1354,6 +1435,9 @@ class StudioEngine:
             "permission_mode": session.get("permission_mode", "ask"),
             "custom_rules": session.get("custom_rules", {"allow_paths": [], "deny_paths": []}),
             "allow_cross_provider": bool(session.get("allow_cross_provider", False)),
+            "execution_mode": session.get("execution_mode", "standard"),
+            "supervisor": session.get("supervisor", {}),
+            "revision": session.get("revision", 0),
             "checkpoints": session.get("checkpoints", []),
             "reviewed_files": session.get("reviewed_files", []),
             "message_count": len(session.get("messages", [])),
@@ -1370,7 +1454,7 @@ class StudioEngine:
                         **w,
                         "session_id": sid,
                         "task": run.get("task", ""),
-                        "active": True,
+                        "active": w.get("status") in {"starting", "running"},
                         "elapsed_seconds": round(time.monotonic() - run["started_mono"], 1),
                     })
         # Also include last persisted workers from current project's task.json when idle
@@ -1393,6 +1477,9 @@ class StudioEngine:
             run = self._active_runs.get(session_id)
         if not run or not run.get("control"):
             raise WorkerError("No active worker in this session to steer.")
+        if run["control"].supervisor:
+            run["control"].send("steer", cleaned)
+            return {"queued": True, "at_safe_point": True}
         worker = next(reversed(run["workers"].values()), {})
         if worker.get("provider") != "codex" or run["approvals"]:
             return {"queued": False, "followup": True}
@@ -1414,6 +1501,51 @@ class StudioEngine:
     def cancel_session(self, session_id: str) -> dict:
         return self.stop_worker(session_id, reason="task cancelled")
 
+    def supervisor_action(self, session_id, action, value=None):
+        with self._lock:
+            run = self._active_runs.get(session_id)
+        if not run or not run["control"].supervisor:
+            raise WorkerError("No active Supervisor for this session.")
+        if action == "steer":
+            value = orch.validated_task(value)
+        if action not in {"steer", "pause", "stop"}:
+            raise WorkerError("Unknown Supervisor action.")
+        return {"accepted": run["control"].send(action, value)}
+
+    def edit_checkpoint(self, session_id, task_id, subtask_id, updates):
+        if not isinstance(updates, dict) or not updates or set(updates) - {"retry", "model"}:
+            raise WorkerError("Invalid checkpoint update.")
+        directory = orch.directory_for(self.root)
+        with ProjectLock(directory / "task.lock"):
+            journal = TaskJournal(directory)
+            task = journal.get(task_id, session_id, unfinished=True)
+            if not task or task.get("execution_mode") != "supervisor":
+                raise WorkerError("Select a paused Supervisor checkpoint in this session.")
+            node = next((n for n in task["supervisor_plan"]["subtasks"] if n["id"] == subtask_id), None)
+            if not node or node["status"] not in {"queued", "failed", "blocked"}:
+                raise WorkerError("Only queued, failed or blocked subtasks may be reassigned or retried.")
+            if "model" in updates:
+                model = next((Model(**m) for m in self.get_catalog()["raw_models"]
+                              if Model(**m).pin == updates["model"]), None)
+                if model is None:
+                    raise WorkerError("Unknown model or effort.")
+                session = self.sessions.get(self.root, session_id)
+                settings = session.get("supervisor") or {}
+                allowed = {str(settings.get("model") or "").split(":")[0]}
+                if session.get("allow_cross_provider"):
+                    allowed.update(settings.get("providers", []))
+                if model.provider not in allowed or ("terminal" in node["required_capabilities"] and model.provider != "codex"):
+                    raise WorkerError("Reassignment violates provider consent or capabilities.")
+                node.update(selected_provider=model.provider, selected_model=model.slug, selected_effort=model.effort)
+            if updates.get("retry") is True and node["status"] != "queued":
+                node.update(status="queued", retry_count=node["retry_count"] + 1)
+            task["updated"] = utc_now()
+            journal.save(task)
+            current = orch.load(directory / "task.json", {}) or {}
+            if current.get("id") == task_id:
+                orch.save(directory / "task.json", task)
+            return {"task_id": task_id, "plan": task["supervisor_plan"]}
+
     def resolve_approval(self, session_id: str, approval_id: str, choice: str) -> dict:
         if choice not in {"once", "session", "deny", "cancel"}:
             raise WorkerError("Approval choice must be once, session, deny, or cancel.")
@@ -1423,8 +1555,9 @@ class StudioEngine:
             if not pending or choice not in pending["choices"]:
                 raise WorkerError("This approval request or decision is no longer available.")
             ctrl: StudioControl = run["control"]
-            if not ctrl.resolve_any_approval(pending["id"], choice):
-                raise WorkerError("Approval queue unavailable.")
+        if not ctrl.resolve_any_approval(pending["id"], choice):
+            raise WorkerError("Approval queue unavailable.")
+        with self._lock:
             run["approvals"].pop(str(approval_id), None)
             if choice == "session" and pending["kind"] == "workspace_write":
                 self._session_write_grants.add(session_id)
@@ -1621,7 +1754,7 @@ class StudioEngine:
             return {"handled": False, "override_task": f"Run or verify focused tests for {target} and report exact checks."}
 
         if cmd == "resume":
-            return {"handled": False, "resume": True}
+            return {"handled": False, "resume": True, "task_id": safe_id(arg) if arg else None}
 
         return {"handled": True, "markdown": f"Unknown command `/{cmd}`. Use `/help` to list all working commands."}
 
@@ -1633,6 +1766,7 @@ class StudioEngine:
         extra_context: dict | None = None,
         resume: bool = False,
         blocking: bool = False,
+        task_id: str | None = None,
     ) -> dict:
         """Process a user prompt (or slash command) using the shared Orchestrator Scheduler."""
         session = self.sessions.get(self.root, session_id)
@@ -1669,6 +1803,7 @@ class StudioEngine:
 
         if slash and slash.get("resume"):
             resume = True
+            task_id = slash.get("task_id")
         effective_prompt = (slash or {}).get("override_task") or prompt_text
         force_read_only = bool((slash or {}).get("force_read_only"))
 
@@ -1728,7 +1863,7 @@ class StudioEngine:
             code = 2
             try:
                 code = self._execute_orchestrator_run(
-                    session, effective_prompt, ingested, ctx_bundle, control, resume, force_read_only
+                    session, effective_prompt, ingested, ctx_bundle, control, resume, force_read_only, task_id
                 )
                 if code == 0:
                     run_entry["stop_reason"] = "end_turn"
@@ -1849,12 +1984,16 @@ class StudioEngine:
             self.emit_event(session_id, "worker_update", {"worker": w, "event": kind, "text": safe_text})
             return
         if kind == "permission":
-            worker = next((w for w in run["workers"].values() if w.get("status") == "running"), None)
+            worker = run["workers"].get(fields.get("worker_id")) or next(
+                (w for w in run["workers"].values() if w.get("status") == "running"), None)
             if worker:
                 worker["permission"] = fields["permission"]
                 self.emit_event(session_id, "worker_update", {
                     "worker": dict(worker), "event": "worker-permission", "text": safe_text,
                 })
+            return
+        if kind == "supervisor":
+            self.emit_event(session_id, "supervisor_update", {"status": safe_text, **fields})
             return
         if kind == "approval":
             with self._lock:
@@ -1926,6 +2065,7 @@ class StudioEngine:
         control: StudioControl,
         resume: bool,
         force_read_only: bool,
+        task_id: str | None = None,
     ) -> int:
         self.config = orch.settings()
         ensure_git_configured(self.config)
@@ -1943,15 +2083,24 @@ class StudioEngine:
 
         with ProjectLock(directory / "task.lock"):
             state = orch.load(directory / "task.json", {}) or {}
+            journal = TaskJournal(directory)
             if resume:
+                previous = journal.get(task_id, session["id"], unfinished=task_id is None)
+                if previous:
+                    state = previous
+                elif task_id is not None:
+                    raise WorkerError("Checkpoint not found in this session.")
                 if not state or state.get("status") == "completed":
                     raise WorkerError("No unfinished checkpoint in this project.")
                 if state.get("studio_session_id") not in (None, session["id"]):
                     raise WorkerError("Open the session that owns this checkpoint to resume it.")
+                (directory / f"{safe_id(state['id'])}.stop").unlink(missing_ok=True)
                 current = orch.git_state(root)
                 for field in ("head", "index"):
                     if current.get(field) != state["baseline"].get(field):
                         raise WorkerError("Git HEAD or staged content differs from this checkpoint.")
+                if state.get("recovery_stamp") and state["recovery_stamp"] != orch.workspace_stamp(root):
+                    raise WorkerError("Working tree differs from this checkpoint. Review the changes first.")
                 for item in state.get("workers", []):
                     if item.get("status") in {"starting", "running"}:
                         item.update(status="interrupted", finished=utc_now())
@@ -1959,13 +2108,22 @@ class StudioEngine:
                 state.update(session_model_route(session))
                 state["permission_mode"] = "read-only" if force_read_only else session.get("permission_mode", "ask")
                 state["cross_provider"] = bool(session.get("allow_cross_provider", False))
+                state["custom_rules"] = session.get("custom_rules") if state["permission_mode"] == "custom" else None
+                reviews = [w for w in state.get("workers", []) if w["stage"] == "review"]
+                if state.get("execution_mode") != "supervisor":
+                    if state.get("reason") == "git diff --check reported issues. Inspect changes before resuming.":
+                        state["completed"].pop("review", None)
+                        state["completed"].pop("implement", None)
+                    if reviews and reviews[-1]["status"] == "changes_requested":
+                        state["completed"].pop("implement", None)
+                        state["completed"]["feedback"] = reviews[-1]["result"]
                 orch.update_exhausted_groups(state, catalog, self.config)
             else:
                 estimated = orch.tier_for(task_text)
                 baseline = orch.git_state(root)
                 references, cached = orch.project_context(root, cwd, directory, baseline["head"])
                 references = list(dict.fromkeys([*references, *orch.task_paths(task_text, root, cwd)]))
-                previous = state
+                previous = (journal.get(session["last_task_id"], session["id"]) if session.get("last_task_id") else None) or state
                 perm_mode = "read-only" if force_read_only else session.get("permission_mode", "ask")
                 read_only = bool(force_read_only or perm_mode in {"read-only", "plan"} or orch.QUERY.search(task_text))
                 state = {
@@ -1989,7 +2147,14 @@ class StudioEngine:
                     "completed": {},
                     "retries": 0,
                     "created": utc_now(),
+                    "execution_mode": session.get("execution_mode", "standard"),
                 }
+                if state["execution_mode"] == "supervisor":
+                    state["portable_context"] = [
+                        {"role": m.get("role"), "text": m["text"][:650]}
+                        for m in session.get("messages", [])[-8:] if isinstance(m.get("text"), str) and
+                        not m.get("local_command") and not orch.private(m["text"])
+                    ]
                 # Safe follow-up continuity inside the same session
                 if (session.get("last_task_id") and previous.get("id") == session.get("last_task_id")
                         and previous.get("status") == "completed"):
@@ -2012,7 +2177,7 @@ class StudioEngine:
                         and old_stamp == orch.workspace_stamp(root)
                     )
                 if previous and previous.get("id"):
-                    orch.save(directory / f'task-{previous["id"]}.json', previous)
+                    journal.save(previous)
                 control.emit("routing", f'Tier {estimated} · {root} · context {"cache hit" if cached else "refreshed"}', {"tier": estimated})
 
             scheduler = orch.Scheduler(self.config, client, catalog, root, directory, state, control,
@@ -2020,7 +2185,22 @@ class StudioEngine:
             control.emit("quota", "", {"quotas": catalog.get("quotas", {})})
             state["status"] = "running"
             scheduler.persist()
-            rc = scheduler.execute()
+            if state.get("execution_mode") == "supervisor":
+                supervisor = session.get("supervisor") or {}
+                if not supervisor.get("model"):
+                    raise WorkerError("Choose a Supervisor model and effort before starting or resuming.")
+                old_pin = state.get("supervisor_settings", {}).get("model")
+                old_provider = old_pin.split(":")[0] if old_pin else state.get("initial_provider")
+                new_provider = supervisor["model"].split(":")[0]
+                if old_provider and old_provider != new_provider and not state["cross_provider"]:
+                    raise WorkerError("Explicit cross-provider consent is required to change the Supervisor provider.")
+                state.setdefault("context_provider", old_provider or new_provider)
+                state.setdefault("initial_provider", new_provider)
+                coordinator = Supervisor(scheduler, supervisor)
+                control.supervisor = coordinator
+                rc = coordinator.execute()
+            else:
+                rc = scheduler.execute()
             if rc == 0:
                 latest = self.sessions.get(root, session["id"]) or session
                 latest["last_task_id"] = state["id"]
@@ -2117,16 +2297,80 @@ class StudioServer:
             s = self.engine.sessions.archive(self.engine.root, params["session_id"], bool(params.get("archived", True)))
             return {"session": s, "sessions": self.engine.sessions.list(self.engine.root, include_archived=True)}
         if method == "studio/session/delete":
-            with self.engine._lock:
-                if params["session_id"] in self.engine._active_runs:
-                    raise WorkerError("Stop the active task before deleting its session.")
-            deleted = self.engine.sessions.delete(self.engine.root, params["session_id"])
+            if params.get("confirm") is not True:
+                raise WorkerError("Confirm deleting this conversation.")
+            with ProjectLock(orch.directory_for(self.engine.root) / "task.lock"):
+                with self.engine._lock:
+                    if params["session_id"] in self.engine._active_runs:
+                        raise WorkerError("Stop the active task before deleting its session.")
+                    deleted = self.engine.sessions.delete(self.engine.root, params["session_id"])
             return {"deleted": deleted, "sessions": self.engine.sessions.list(self.engine.root, include_archived=True)}
         if method == "studio/session/export":
             return self.engine.sessions.export(self.engine.root, params["session_id"], str(params.get("format") or "markdown"))
         if method == "studio/session/config":
             s = self.engine.set_session_config(params["session_id"], params.get("updates") or {})
             return {"session": s}
+        if method == "studio/session/draft":
+            s = self.engine.sessions.get(self.engine.root, params["session_id"])
+            if not s:
+                raise WorkerError("Session not found.")
+            draft = params.get("text", "")
+            followups = params.get("followups", [])
+            if not isinstance(draft, str) or len(draft) > orch.MAX_PROMPT or orch.private(draft) or (
+                    not isinstance(followups, list) or len(followups) > 4 or any(
+                        not isinstance(value, str) or len(value) > orch.MAX_PROMPT or orch.private(value)
+                        for value in followups)):
+                raise WorkerError("Draft could not be saved. Remove protected data or shorten it.")
+            if "draft_revision" in params and params["draft_revision"] != s.get("draft_revision", 0):
+                raise WorkerError("The draft changed in another IDE. Reload before saving it.")
+            attachments = params.get("attachments", [])
+            if not isinstance(attachments, list) or len(attachments) > 12:
+                raise WorkerError("Invalid draft attachment list.")
+            saved = []
+            for item in attachments:
+                if not isinstance(item, dict) or not isinstance(item.get("stored_path"), str):
+                    raise WorkerError("Invalid stored attachment.")
+                path = Path(item["stored_path"]).resolve()
+                owner = self.engine.attachments._session_dir(s["id"]).resolve()
+                if item.get("kind") == "folder":
+                    if not path.is_dir() or not is_safe_project_path(self.engine.root, path):
+                        raise WorkerError("Invalid draft folder.")
+                elif path.parent != owner or not path.is_file():
+                    raise WorkerError("Draft attachment belongs to another session or is missing.")
+                name = str(item.get("name") or path.name)[:180]
+                if orch.private(name) or orch.SECRET_PATH.search(name):
+                    raise WorkerError("Protected draft attachment name.")
+                saved.append({"stored_path": str(path), "name": name, "kind": item.get("kind"),
+                              "mime_type": str(item.get("mime_type") or "")[:100],
+                              "size": item.get("size") if type(item.get("size")) is int else 0})
+            s.update(draft=draft, followups=followups, draft_attachments=saved,
+                     draft_revision=s.get("draft_revision", 0) + 1)
+            self.engine.sessions.save_session(self.engine.root, s)
+            return {"draft_revision": s["draft_revision"]}
+        if method == "studio/task/list":
+            return {"tasks": TaskJournal(orch.directory_for(self.engine.root)).list(params.get("session_id"))}
+        if method == "studio/task/get":
+            task = TaskJournal(orch.directory_for(self.engine.root)).get(params.get("task_id"), params["session_id"])
+            if not task:
+                raise WorkerError("Task not found in this session.")
+            return {"id": task["id"], "status": task["status"], "plan": task.get("supervisor_plan"),
+                    "supervisor_status": task.get("supervisor_status"), "remaining_budget": task.get("remaining_budget"),
+                    "workers": task.get("workers", []), "reason": task.get("reason")}
+        if method == "studio/task/edit":
+            return self.engine.edit_checkpoint(params["session_id"], params["task_id"], params["subtask_id"],
+                                               params.get("updates"))
+        if method == "studio/supervisor/control":
+            return self.engine.supervisor_action(params["session_id"], params["action"], params.get("value"))
+        if method in {"studio/memory/get", "studio/memory/update"}:
+            memory = ProjectMemory(orch.directory_for(self.engine.root))
+            return memory.get() if method.endswith("/get") else memory.update(params["action"], params)
+        if method in {"studio/performance/get", "studio/performance/update"}:
+            performance = Performance(orch.directory_for(self.engine.root))
+            if method.endswith("/get"):
+                return performance.get()
+            if params.get("reset") and params.get("confirm") is not True:
+                raise WorkerError("Confirm resetting local observations.")
+            return performance.update(params.get("enabled"), params.get("reset") is True)
         if method == "studio/session/checkpoint":
             s = self.engine.sessions.get(self.engine.root, params["session_id"])
             if not s:
@@ -2151,6 +2395,7 @@ class StudioServer:
                 extra_context=params.get("context"),
                 resume=bool(params.get("resume", False)),
                 blocking=bool(params.get("blocking", False)),
+                task_id=safe_id(params["task_id"]) if params.get("task_id") else None,
             )
         if method == "studio/approval/respond":
             return self.engine.resolve_approval(params["session_id"], params["approval_id"], params["choice"])
@@ -2164,28 +2409,37 @@ class StudioServer:
             return self.engine.cancel_session(params["session_id"])
         if method == "studio/diff/get":
             return GitDiffManager.get_changes(self.engine.root)
-        if method == "studio/diff/revert_file":
+        if method in {"studio/diff/revert_file", "studio/diff/revert_hunk"}:
+            if params.get("confirm") is not True:
+                raise WorkerError("Confirm reverting the selected Git change.")
             root = self.engine.root
             with ProjectLock(orch.directory_for(root) / "task.lock"):
-                res = GitDiffManager.revert_file(root, params["path"])
-                return {**res, "diff": GitDiffManager.get_changes(root)}
-        if method == "studio/diff/revert_hunk":
-            root = self.engine.root
-            with ProjectLock(orch.directory_for(root) / "task.lock"):
-                res = GitDiffManager.revert_hunk(root, params["path"], int(params["hunk_index"]))
+                file = next((f for f in GitDiffManager.get_changes(root)["files"] if f["path"] == params["path"]), None)
+                if not file or file["revision"] != params.get("revision"):
+                    raise WorkerError("Git diff changed. Refresh Review before reverting.")
+                if method.endswith("/revert_file"):
+                    res = GitDiffManager.revert_file(root, params["path"])
+                else:
+                    res = GitDiffManager.revert_hunk(root, params["path"], int(params["hunk_index"]))
                 return {**res, "diff": GitDiffManager.get_changes(root)}
         if method == "studio/diff/mark_reviewed":
             s = self.engine.sessions.get(self.engine.root, params["session_id"])
             if not s:
                 raise WorkerError("Session not found.")
             reviewed = set(s.get("reviewed_files", []))
+            revisions = s.setdefault("reviewed_revisions", {})
             if params.get("reviewed", True):
+                file = next((f for f in GitDiffManager.get_changes(self.engine.root)["files"] if f["path"] == params["path"]), None)
+                if not file or file.get("revision") != params.get("revision"):
+                    raise WorkerError("Git diff changed. Refresh Review before accepting it.")
                 reviewed.add(params["path"])
+                revisions[params["path"]] = file["revision"]
             else:
                 reviewed.discard(params["path"])
+                revisions.pop(params["path"], None)
             s["reviewed_files"] = sorted(reviewed)
             self.engine.sessions.save_session(self.engine.root, s)
-            return {"reviewed_files": s["reviewed_files"]}
+            return {"reviewed_files": s["reviewed_files"], "reviewed_revisions": revisions}
         if method == "studio/settings/get":
             return SettingsManager.get_settings(self.engine.root)
         if method == "studio/settings/update":

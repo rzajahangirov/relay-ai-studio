@@ -35,6 +35,7 @@
       <button class="tab-btn" id="nav-settings" data-tab="settings" role="tab">Settings</button>
     </nav>
     <div class="quota-strip" id="quotaStrip" aria-label="Remaining quota"></div>
+    <div id="composerAlert" role="status" aria-live="polite"></div>
 
     <!-- CHAT TAB -->
     <section class="tab-pane active" id="pane-chat" role="tabpanel" aria-labelledby="nav-chat">
@@ -42,7 +43,6 @@
       <div id="approvalHost" class="approval-host"></div>
 
       <div class="composer-wrap" id="composerWrap">
-        <div id="composerAlert" role="status"></div>
         <div class="chip-row" id="contextChips"></div>
         <div class="chip-row" id="attachmentChips"></div>
 
@@ -57,6 +57,15 @@
         ></textarea>
 
         <div class="composer-controls">
+          <div class="execution-row">
+            <div class="mode-switch" role="group" aria-label="Execution mode">
+              <button type="button" class="btn btn-sm" id="modeStandard" aria-pressed="true">Standard</button>
+              <button type="button" class="btn btn-sm" id="modeSupervisor" aria-pressed="false">Supervisor</button>
+            </div>
+            <select id="optimizationProfile" class="compact-select" aria-label="Supervisor optimization profile" hidden>
+              <option value="economy">Economy</option><option value="balanced">Balanced</option><option value="quality">Quality</option>
+            </select>
+          </div>
           <div class="selection-controls">
             <select id="modelSelect" hidden aria-label="Provider or model"></select>
             <select id="reasoningSelect" hidden aria-label="Reasoning effort"></select>
@@ -122,5 +131,14 @@
     <div id="choiceOptions" class="choice-options"></div>
   </dialog>
   <script src="app.js"></script>
+  <dialog id="confirmDialog" class="action-dialog" aria-labelledby="confirmTitle">
+    <form method="dialog" class="permission-confirmation">
+      <strong id="confirmTitle"></strong>
+      <div class="header-actions">
+        <button class="btn" value="cancel" autofocus>Cancel</button>
+        <button class="btn btn-danger" value="confirm">Confirm</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

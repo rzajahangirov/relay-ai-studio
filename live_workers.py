@@ -82,10 +82,13 @@ def approval_choices(method, params, root, readonly):
 
 
 class CodexTurn:
-    def __init__(self, process, control, external_stop, root, readonly, schema, classify, *, deny_escalation=False):
+    def __init__(self, process, control, external_stop, root, readonly, schema, classify, *,
+                 deny_escalation=False, expected_account=None, account_home=None):
         self.process, self.control, self.external_stop = process, control, external_stop
         self.root, self.readonly, self.schema, self.classify = root, readonly, schema, classify
         self.deny_escalation = deny_escalation
+        self.expected_account = expected_account
+        self.account_home = account_home
         self.counter = 0
         self.thread = self.turn = None
         self.final = None
@@ -276,6 +279,8 @@ class CodexTurn:
             if completed:
                 code = item.get("exitCode")
                 duration = item.get("durationMs")
+                if type(code) is int and isinstance(item.get("command"), str):
+                    self.emit("execution-evidence", "", command=item["command"], exit_code=code)
                 self.emit("shell", f'{item.get("status", "completed")}'
                           + (f" · exit {code}" if code is not None else "")
                           + (f" · {duration / 1000:.1f}s" if isinstance(duration, int) else ""))
@@ -308,6 +313,11 @@ class CodexTurn:
             self.call("initialize", {"clientInfo": {"name": "rza-ai", "version": "2.0"},
                                      "capabilities": {"experimentalApi": True}}, deadline)
             self.send({"method": "initialized", "params": {}})
+            if self.expected_account:
+                from providers import account_fingerprint
+                account = self.call("account/read", {"refreshToken": False}, deadline).get("account") or {}
+                if account.get("type") != "chatgpt" or account_fingerprint(account, self.account_home) != self.expected_account:
+                    raise WorkerError("Codex account changed. Refresh provider metadata before resuming.")
             params = {"cwd": str(cwd), "model": model.slug,
                 "permissions": "rza-orchestrator", "ephemeral": True, "allowProviderModelFallback": False,
                 "runtimeWorkspaceRoots": [str(cwd)], "serviceTier": "default", "approvalsReviewer": "user"}

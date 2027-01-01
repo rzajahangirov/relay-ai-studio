@@ -1,6 +1,7 @@
 """Local scheduler and ai-work entry point."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from dataclasses import asdict
 from datetime import datetime, timezone
 import hashlib
@@ -20,6 +21,7 @@ from usage_cache import GROUPS, display_time, epoch, has_fresh_capacity, merge_p
 
 HOME = Path(__file__).resolve().parent
 RUNTIME = HOME / "runtime"
+ACCOUNT_VIEWS = {}
 SCHEMA = HOME / "result.schema.json"
 GIT_EXE = None
 MAX_PROMPT = 12000
@@ -336,6 +338,8 @@ class Scheduler:
 
     def persist(self):
         self.state["updated"] = utc()
+        from relay_state import TaskJournal
+        TaskJournal(self.directory).save(self.state)
         save(self.directory / "task.json", self.state)
 
     def stopped(self):
@@ -366,7 +370,7 @@ class Scheduler:
             overrides = [pin]
         blocked = self.blocked.copy()
         for group in (g for groups in GROUPS.values() for g in groups):
-            cooldown = load(self.directory.parent / f"cooldown-{group}.json", {})
+            cooldown = load(quota_cooldown_path(self.catalog, group, self.directory.parent), {})
             if cooldown.get("until", 0) > time.time() and not has_fresh_capacity(
                     self.catalog, self.config, group, cooldown.get("started", cooldown["until"] - 300)):
                 blocked.add(group)
@@ -442,9 +446,10 @@ class Scheduler:
                 if reason == "quota":
                     self.blocked.add(selected.group)
                     self.state["exhausted"] = sorted(key for key in self.blocked if ":" not in key)
+                    self.state.setdefault("exhausted_accounts", {})[selected.group] = account_key(self.catalog, selected.group)
                     now = time.time()
                     worker["quota_failed_at"] = now
-                    save(self.directory.parent / f"cooldown-{selected.group}.json",
+                    save(quota_cooldown_path(self.catalog, selected.group, self.directory.parent),
                          {"started": now, "until": now + 300})
                 if reason in {"model unavailable", "provider failure", "timeout", "invalid or unavailable worker result"}:
                     self.blocked.add(f"{selected.provider}:{selected.slug}:{selected.effort}")
@@ -469,7 +474,9 @@ class Scheduler:
         try:
             if model.provider == "codex":
                 return CodexTurn(process, self.control, self.stopped, self.root, readonly,
-                                 load(SCHEMA), failure, deny_escalation=self.full_access).run(model, self.cwd, prompt, seconds, result_data,
+                                 load(SCHEMA), failure, deny_escalation=self.full_access,
+                                 expected_account=self.catalog.get("accounts", {}).get("codex", {}).get("fingerprint"),
+                                 account_home=getattr(self.client, "home", None)).run(model, self.cwd, prompt, seconds, result_data,
                                                             images=images or None)
             return agy_turn(process, self.control, self.stopped, prompt, seconds, result_data, self.root, failure)
         except WorkerError as exc:
@@ -528,6 +535,27 @@ class Scheduler:
                 "Describe checks as evidence and never as executable handoff commands.\n"
                 + json.dumps(model_context, ensure_ascii=False))
 
+    def configure_custom_permissions(self):
+        if self.state.get("permission_mode") != "custom":
+            return
+        rules = self.state.get("custom_rules") or {}
+        if rules.get("allow_paths"):
+            raise WorkerError("Custom allow-path restrictions cannot be guaranteed by both providers. Use native rules.")
+        denied = []
+        for rule in rules.get("deny_paths", []):
+            path = self.root / rule
+            if (not rule or any(char in rule for char in "*?()\r\n") or Path(rule).is_absolute() or
+                    ".." in Path(rule).parts or not path.resolve().is_relative_to(self.root) or
+                    path.resolve() == self.root):
+                raise WorkerError("Custom deny rules require literal project-relative files or directories.")
+            denied.append(path.resolve())
+        if denied:
+            if not isinstance(self.client, Clients):
+                raise WorkerError("This provider adapter cannot enforce custom deny rules.")
+            if self.state.get("attachments") or self.state.get("extra_context"):
+                raise WorkerError("Remove attachments and IDE context when using custom deny rules.")
+            self.client.deny_paths = tuple(denied)
+
     def execute(self):
         saving = self.state["completed"]
         tier = self.state["tier"]
@@ -545,24 +573,7 @@ class Scheduler:
                 raise WorkerError(AGY_FULL_ACCESS_LIMIT)
             if self.full_access and self.state.get("initial_provider") == "agy" and not self.state["cross_provider"]:
                 raise WorkerError("This session is bound to Antigravity. Start a Codex session or explicitly allow a provider switch.")
-            if perm_mode == "custom":
-                rules = self.state.get("custom_rules") or {}
-                if rules.get("allow_paths"):
-                    raise WorkerError("Custom allow-path restrictions cannot be guaranteed by both providers. Use native rules.")
-                denied = []
-                for rule in rules.get("deny_paths", []):
-                    path = self.root / rule
-                    if (not rule or any(char in rule for char in "*?()\r\n") or Path(rule).is_absolute() or
-                            ".." in Path(rule).parts or not path.resolve().is_relative_to(self.root) or
-                            path.resolve() == self.root):
-                        raise WorkerError("Custom deny rules require literal project-relative files or directories.")
-                    denied.append(path.resolve())
-                if denied:
-                    if not isinstance(self.client, Clients):
-                        raise WorkerError("This provider adapter cannot enforce custom deny rules.")
-                    if self.state.get("attachments") or self.state.get("extra_context"):
-                        raise WorkerError("Remove attachments and IDE context when using custom deny rules.")
-                    self.client.deny_paths = tuple(denied)
+            self.configure_custom_permissions()
             if not read_only and self.state["baseline"]["tracked"] and not self.state.get("followup_verified"):
                 raise WorkerError("Existing Git changes detected. Use a separate clean checkout for writes.")
             if (tier >= 2 or perm_mode == "plan") and "plan" not in saving:
@@ -616,6 +627,7 @@ class Scheduler:
         except (WorkerError, KeyboardInterrupt) as exc:
             self.state["status"] = "cancelled" if self.stop_reason() == "task cancelled" else "paused"
             self.state["reason"] = str(exc) if isinstance(exc, WorkerError) else "cancelled"
+            self.state["recovery_stamp"] = workspace_stamp(self.root)
             self.persist()
             self.event("checkpoint", f'Checkpoint {self.state["id"]} · {self.state["reason"]}',
                        checkpoint=self.state["id"])
@@ -665,6 +677,40 @@ def read_catalog():
     return {"fetched": 0, "models": [], "quotas": {}, "providers": {}, "usage": {}, **cached}
 
 
+def quota_cooldown_path(catalog, group, directory):
+    provider = "codex" if group == "codex" else "agy"
+    account = catalog.get("accounts", {}).get(provider, {})
+    key = account.get("fingerprint") or account.get("observation")
+    suffix = f"-{key}" if isinstance(key, str) and re.fullmatch(r"[a-f0-9]{16,64}", key) else ""
+    return directory / f"cooldown-{group}{suffix}.json"
+
+
+def account_key(catalog, group):
+    provider = "codex" if group == "codex" else "agy"
+    account = catalog.get("accounts", {}).get(provider, {})
+    return account.get("fingerprint") or account.get("observation")
+
+
+def account_catalog(catalog, *, for_display=False):
+    if not catalog.get("accounts") and not for_display:
+        return catalog
+    result = deepcopy(catalog)
+    for provider, groups in GROUPS.items():
+        info = catalog.get("accounts", {}).get(provider, {})
+        cached = ACCOUNT_VIEWS.get((str(RUNTIME), provider))
+        verified = cached and cached == info.get("observation") and time.time() - info.get("checked_at", 0) < 25
+        if verified and info.get("fingerprint"):
+            continue
+        for group in groups:
+            result["quotas"].pop(group, None)
+            meta = result["usage"].setdefault(group, {})
+            meta.update(observed_at=None, error=None)
+        if not verified and not for_display:
+            result["models"] = [m for m in result["models"] if m["provider"] != provider]
+            result["providers"][provider] = "account metadata unconfirmed"
+    return result
+
+
 def collect_catalog(config, client, refresh=False, providers=None):
     targets = tuple(dict.fromkeys(providers or PROVIDERS))
     if any(name not in GROUPS for name in targets):
@@ -672,7 +718,17 @@ def collect_catalog(config, client, refresh=False, providers=None):
     RUNTIME.mkdir(exist_ok=True)
     cached = read_catalog()
     ttl = config["quota_cache_seconds"]
-    if any(refresh_due(cached, name, ttl, refresh, time.time()) for name in targets):
+    managed = isinstance(client, Clients)
+
+    def due(source, name):
+        info = source.get("accounts", {}).get(name, {})
+        unchecked = managed and (ACCOUNT_VIEWS.get((str(RUNTIME), name)) != info.get("observation") or
+                                 not info or time.time() - info.get("checked_at", 0) >= 25)
+        if unchecked and time.time() - info.get("checked_at", 0) >= 15:
+            return True
+        return refresh_due(source, name, ttl, refresh, time.time())
+
+    if any(due(cached, name) for name in targets):
         lock = ProjectLock(RUNTIME / "discovery.lock")
         # A simultaneous IDE request uses the result of the probe already in flight.
         start = time.monotonic()
@@ -682,17 +738,17 @@ def collect_catalog(config, client, refresh=False, providers=None):
                 break
             except WorkerError:
                 if time.monotonic() - start >= 25:
-                    return read_catalog()
+                    return account_catalog(read_catalog()) if managed else read_catalog()
                 time.sleep(0.1)
         try:
             cached = read_catalog()
-            due = [name for name in targets if refresh_due(cached, name, ttl, refresh, time.time())]
-            if due:
-                cached = refresh_catalog(client, cached, due)
+            requested = [name for name in targets if due(cached, name)]
+            if requested:
+                cached = refresh_catalog(client, cached, requested)
                 save(RUNTIME / "catalog.json", cached)
         finally:
             lock.__exit__()
-    return cached
+    return account_catalog(cached) if managed else cached
 
 
 def refresh_catalog(client, catalog=None, targets=PROVIDERS):
@@ -705,13 +761,38 @@ def refresh_catalog(client, catalog=None, targets=PROVIDERS):
         for name, job in jobs.items():
             try:
                 models, quotas = job.result()
+                if isinstance(client, Clients):
+                    entries = catalog.setdefault("accounts", {})
+                    previous = entries.get(name, {})
+                    account = {**client.accounts.get(name, {}), "checked_at": time.time()}
+                    if previous.get("fingerprint") != account.get("fingerprint") or not account.get("fingerprint"):
+                        catalog["models"] = [m for m in catalog["models"] if m["provider"] != name]
+                        for group in GROUPS[name]:
+                            catalog["quotas"].pop(group, None)
+                            catalog["usage"].pop(group, None)
+                    entries[name] = account
+                    ACCOUNT_VIEWS[(str(RUNTIME), name)] = account.get("observation")
                 if models:
                     catalog["models"] = [m for m in catalog["models"] if m["provider"] != name]
                     catalog["models"].extend(asdict(model) for model in models)
                 catalog["providers"][name] = "available" if models else "model catalog empty"
                 merge_probe(catalog, name, quotas, getattr(client, "usage_errors", {}).get(name))
+                if isinstance(client, Clients) and account.get("fingerprint"):
+                    lane = RUNTIME / "account-cache" / name
+                    lane.mkdir(parents=True, exist_ok=True)
+                    save(lane / (account["fingerprint"] + ".json"), {
+                        "checked_at": account["checked_at"], "models": [asdict(model) for model in models],
+                        "usage": {g: catalog["usage"].get(g, {}) for g in GROUPS[name]},
+                        "quotas": {g: catalog["quotas"].get(g, {}) for g in GROUPS[name]},
+                    })
             except (WorkerError, OSError, ValueError, AttributeError, TypeError) as exc:
                 catalog["providers"][name] = usage_error(exc)
+                if isinstance(client, Clients):
+                    catalog.setdefault("accounts", {})[name] = {"checked_at": time.time()}
+                    catalog["models"] = [m for m in catalog["models"] if m["provider"] != name]
+                    for group in GROUPS[name]:
+                        catalog["quotas"].pop(group, None)
+                        catalog["usage"].pop(group, None)
                 merge_probe(catalog, name, {}, catalog["providers"][name])
     catalog["fetched"] = time.time()
     return catalog
@@ -721,6 +802,11 @@ def record_usage_notification(config, limits):
     from providers import codex_quota
 
     sample = codex_quota(limits)
+    # A live notification has no account identity. Explicit discovery owns the
+    # account-scoped snapshot; an older worker must not overwrite a newer account.
+    current = read_catalog()
+    if "accounts" in current:
+        return quota_view(account_catalog(current, for_display=True), config)
     if not sample.get("codex"):
         return quota_view(read_catalog(), config)
     try:
@@ -741,8 +827,10 @@ def update_exhausted_groups(state, catalog, config):
         if attempt.get("status") == "quota" and failed is not None:
             group = Model(attempt["provider"], attempt["slug"], attempt["effort"]).group
             latest[group] = failed
-    state["exhausted"] = [group for group in state.get("exhausted", [])
-                          if not (group in latest and has_fresh_capacity(catalog, config, group, latest[group]))]
+    keys = state.get("exhausted_accounts", {})
+    state["exhausted"] = [group for group in state.get("exhausted", []) if not (
+        (keys.get(group) and account_key(catalog, group) and keys[group] != account_key(catalog, group)) or
+        (group in latest and has_fresh_capacity(catalog, config, group, latest[group])))]
 
 
 def directory_for(root):
@@ -807,6 +895,7 @@ def arguments():
     parser.add_argument("--refresh", action="store_true")
     parser.add_argument("--max-invocations", type=int)
     parser.add_argument("--interactive", action="store_true")
+    parser.add_argument("--task-id", help="Select a saved task for resume")
     parser.add_argument("words", nargs="*")
     return parser.parse_intermixed_args()
 
@@ -860,10 +949,19 @@ def handle(args, control=None, followup_id=None):
         return 0
     with ProjectLock(directory / "task.lock"):
         if cmd == "resume":
+            if args.task_id:
+                from relay_state import TaskJournal
+                state = TaskJournal(directory).get(args.task_id, unfinished=True)
             if not state or state["status"] == "completed":
                 raise WorkerError("No unfinished task in this project.")
+            if state.get("execution_mode") == "supervisor":
+                raise WorkerError("Resume this Supervisor checkpoint from its Relay Studio session or ACP chat.")
             if project_root(Path(state["cwd"]).resolve()) != root or not Path(state["cwd"]).is_dir():
                 raise WorkerError("Checkpoint directory is no longer available.")
+            current = git_state(root)
+            if any(current[key] != state["baseline"][key] for key in ("head", "index")) or (
+                    state.get("recovery_stamp") and state["recovery_stamp"] != workspace_stamp(root)):
+                raise WorkerError("Git state differs from the checkpoint. Review changes before resuming.")
             if args.allow_cross_provider:
                 state["cross_provider"] = True
             if args.provider:

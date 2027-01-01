@@ -17,6 +17,7 @@ from studio_core import (
     SLASH_COMMANDS,
     STUDIO_VERSION,
     StudioEngine,
+    SettingsManager,
     available_efforts,
 )
 
@@ -117,6 +118,13 @@ class ACPServer:
         mode_opts = [{"value": m["id"], "name": m["name"], "description": m["description"]}
                      for m in modes["availableModes"]]
         return [
+            {"id": "execution_mode", "name": "Relay Execution", "type": "select",
+             "currentValue": session.get("execution_mode", "standard"),
+             "options": [{"value": "standard", "name": "Standard"}, {"value": "supervisor", "name": "Supervisor"}]},
+            {"id": "supervisor_model", "name": "Supervisor Model / Effort", "type": "select",
+             "currentValue": (session.get("supervisor") or {}).get("model") or "unconfigured",
+             "options": [{"value": "unconfigured", "name": "Select a Supervisor model"}] +
+             [item for item in model_opts if item["value"].count(":") == 2]},
             {
                 "id": "model",
                 "name": "Model",
@@ -177,6 +185,12 @@ class ACPServer:
                 "sessionUpdate": "plan",
                 "entries": entries,
             })
+        elif etype == "supervisor_update":
+            nodes = (event.get("plan") or {}).get("subtasks", [])
+            self._send_session_update(sid, {"sessionUpdate": "plan", "entries": [
+                {"content": n["assignment"], "priority": "medium",
+                 "status": "completed" if n["status"] == "completed" else
+                           "in_progress" if n["status"] == "running" else "pending"} for n in nodes]})
         elif etype == "tool_call":
             tc = event.get("tool_call") or {}
             kind_map = {"shell": "execute", "file": "edit", "tool": "other", "output": "execute"}
@@ -386,7 +400,8 @@ class ACPServer:
             if method == "session/new":
                 if params.get("cwd"):
                     self.engine.set_workspace(params["cwd"])
-                session = self.engine.sessions.create(self.engine.root, self.engine.cwd, "New Session")
+                session = self.engine.sessions.create(self.engine.root, self.engine.cwd, "New Session",
+                                                      SettingsManager.get_settings(self.engine.root)["studio"])
                 result = {
                     "sessionId": session["id"],
                     "models": self._available_models_payload(session),
@@ -473,6 +488,10 @@ class ACPServer:
                     updates = {"permission_mode": val}
                 elif cid == "thought_level":
                     updates = {"reasoning": val}
+                elif cid == "execution_mode":
+                    updates = {"execution_mode": val}
+                elif cid == "supervisor_model":
+                    updates = {"supervisor": {"model": None if val == "unconfigured" else val}}
                 elif cid == "model":
                     updates = {"provider_scope": val, "model": None} if val in {
                         "auto", "codex", "agy", "agy-gemini", "agy-claude"

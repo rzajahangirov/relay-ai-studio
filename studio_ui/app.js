@@ -87,6 +87,9 @@
     changingSession: false,
     attachmentLoads: 0,
     permissionModes: [],
+    supervisor: null,
+    checkpoints: [],
+    selectedTask: null,
     slashCommands: [],
     settings: null,
     diff: { is_git: false, files: [], total_added: 0, total_removed: 0, summary: "" },
@@ -250,6 +253,17 @@
     if (btn) btn.onclick = () => showAlert("");
   }
 
+  function confirmAction(message) {
+    const dialog = document.getElementById("confirmDialog");
+    if (dialog.open) return Promise.resolve(false);
+    document.getElementById("confirmTitle").textContent = message;
+    dialog.returnValue = "";
+    return new Promise((resolve) => {
+      dialog.addEventListener("close", () => resolve(dialog.returnValue === "confirm"), { once: true });
+      dialog.showModal();
+    });
+  }
+
   function applyTheme(mode, palette) {
     state.theme = mode || "auto";
     document.body.classList.remove("theme-light", "theme-dark");
@@ -272,7 +286,7 @@
     });
     document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("active", p.id === "pane-" + tab));
     if (tab === "diff") refreshDiff();
-    if (tab === "agents") refreshWorkers();
+    if (tab === "agents") { refreshWorkers(); refreshCheckpoints(); }
     if (tab === "usage") {
       renderUsage();
       refreshUsage(false);
@@ -367,7 +381,18 @@
   }
 
   function renderSelectors() {
-    const s = state.session || {};
+    const session = state.session || {};
+    const supervised = session.execution_mode === "supervisor";
+    const config = session.supervisor || {};
+    const s = supervised ? { ...session, model: config.model, reasoning: null, effort_auto: false,
+      provider_scope: config.model?.split(":")[0] || "auto" } : session;
+    document.getElementById("modeStandard").setAttribute("aria-pressed", String(!supervised));
+    document.getElementById("modeSupervisor").setAttribute("aria-pressed", String(supervised));
+    for (const id of ["modeStandard", "modeSupervisor"]) document.getElementById(id).disabled = !state.session || !!state.activeTurn;
+    const profile = document.getElementById("optimizationProfile");
+    profile.hidden = !supervised;
+    profile.value = config.profile || "balanced";
+    profile.disabled = !!state.activeTurn || !!state.configSaving;
     const scope = s.provider_scope || "auto";
     const families = state.catalog.model_families || (state.catalog.models || []).map((m) => ({
       ...m, family: m.slug, efforts: Object.fromEntries(m.efforts.map((effort) => [effort, m.slug])),
@@ -375,7 +400,7 @@
     const [provider, slug, modelEffort] = (s.model || "").split(":");
     const selected = families.find((family) => family.provider === provider &&
       (family.family === slug || Object.values(family.efforts).includes(slug)));
-    let mHtml = `<optgroup label="Routing Modes">
+    let mHtml = supervised ? '<option value="" disabled>Select model</option>' : `<optgroup label="Routing Modes">
       <option value="scope:auto">Auto routing</option>
       <option value="scope:codex">Codex only</option>
       <option value="scope:agy">Antigravity only</option>
@@ -395,7 +420,7 @@
     }
     el.modelSelect.innerHTML = mHtml;
     el.modelSelect.value = selected ? `model:${selected.provider}:${selected.family}`
-      : s.model ? "unavailable" : `scope:${scope}`;
+      : s.model ? "unavailable" : supervised ? "" : `scope:${scope}`;
 
     const eligible = selected ? [selected] : s.model ? []
       : families.filter((m) => ["auto", m.provider, m.group].includes(scope));
@@ -404,11 +429,11 @@
     const efforts = order.filter((effort) => verified.has(effort));
     const savedEffort = s.effort_auto ? "" : s.reasoning || modelEffort || "";
     const effortLabel = (value) => value === "xhigh" ? "XHigh" : value[0].toUpperCase() + value.slice(1);
-    el.reasoningSelect.innerHTML = `<option value="">Auto</option>` +
+    el.reasoningSelect.innerHTML = (supervised ? "" : `<option value="">Auto</option>`) +
       efforts.map((e) => `<option value="${esc(e)}">${esc(effortLabel(e))}</option>`).join("") +
       (savedEffort && !verified.has(savedEffort) ? `<option value="unavailable" disabled>${esc(savedEffort)} (unavailable)</option>` : "");
     el.reasoningSelect.value = savedEffort && !verified.has(savedEffort) ? "unavailable" : savedEffort;
-    el.reasoningSelect.disabled = !efforts.length;
+    el.reasoningSelect.disabled = !efforts.length || supervised && !selected;
     const modeOption = (pm) => {
       const denied = pm.unavailable_agy && (scope.startsWith("agy") || provider === "agy");
       return `<option value="${esc(pm.id)}" data-description="${esc(denied ? pm.unavailable_agy : pm.description || "")}" ${denied || pm.available === false ? "disabled" : ""}>${esc(pm.name)}</option>`;
@@ -420,14 +445,23 @@
     document.querySelectorAll("[data-choice-for]").forEach((button) => {
       const select = document.getElementById(button.dataset.choiceFor);
       const label = select.selectedOptions[0]?.label || "Unavailable";
-      button.innerHTML = `<small>${esc(button.dataset.label)}</small><span>${esc(label)}</span>`;
-      button.title = `${button.dataset.label}: ${label}`;
-      button.disabled = !state.session || state.configSaving || select.disabled;
+      const control = supervised && select !== el.permSelect ? "Supervisor " + button.dataset.label : button.dataset.label;
+      button.innerHTML = `<small>${esc(control)}</small><span>${esc(label)}</span>`;
+      button.title = `${control}: ${label}`;
+      button.disabled = !state.session || state.configSaving || select.disabled || supervised && !!state.activeTurn;
     });
     renderComposerStatus();
   }
 
   let choiceTrigger = null;
+  function closeChoices() {
+    const trigger = choiceTrigger;
+    choiceTrigger = null;
+    if (el.choiceDialog.open) el.choiceDialog.close();
+    trigger?.setAttribute("aria-expanded", "false");
+    trigger?.focus();
+  }
+
   function positionChoices() {
     if (!choiceTrigger || !el.choiceDialog.open) return;
     const anchor = choiceTrigger.getBoundingClientRect();
@@ -464,7 +498,7 @@
           confirmFullAccess();
           return;
         }
-        el.choiceDialog.close();
+        closeChoices();
         if (select.value !== next) {
           select.value = next;
           select.dispatchEvent(new Event("change"));
@@ -487,9 +521,9 @@
         <button type="button" class="btn" id="cancelFullAccess">Cancel</button>
         <button type="button" class="btn btn-primary" id="confirmFullAccess">Enable for this chat</button>
       </div></div>`;
-    document.getElementById("cancelFullAccess").onclick = () => el.choiceDialog.close();
+    document.getElementById("cancelFullAccess").onclick = closeChoices;
     document.getElementById("confirmFullAccess").onclick = () => {
-      el.choiceDialog.close();
+      closeChoices();
       if (state.session?.id === sessionId) {
         saveSelection({ permission_mode: "full-access", confirm_full_access: true });
       }
@@ -550,6 +584,7 @@
         if (removed && removed.stored_path && state.session) {
           try { await rpc("studio/attachment/remove", { session_id: state.session.id, stored_path: removed.stored_path }); } catch {}
         }
+        scheduleDraft();
       };
     });
   }
@@ -572,6 +607,7 @@
     }
 
     let html = msgs.map((m) => renderMessageHtml(m)).join("");
+    if (state.supervisor?.plan) html += supervisorProgress(state.supervisor, false);
     if (state.activeTurn) {
       html += renderActiveTurnHtml(state.activeTurn);
     }
@@ -670,7 +706,7 @@
     const count = (d.files || []).length;
     el.diffBadge.textContent = String(count);
     el.diffBadge.style.display = count > 0 ? "inline-flex" : "none";
-    const reviewedSet = new Set((state.session && state.session.reviewed_files) || []);
+    const reviewed = state.session?.reviewed_revisions || {};
 
     let html = `<div class="header-row">
       <div><strong>Code Review</strong> <span class="muted">${esc(d.summary || "")}</span></div>
@@ -681,7 +717,7 @@
       html += `<div class="card"><span class="muted">${esc(d.summary || "No uncommitted workspace changes.")}</span></div>`;
     } else {
       html += d.files.map((f) => {
-        const isRev = reviewedSet.has(f.path);
+        const isRev = reviewed[f.path] === f.revision;
         const hunksHtml = (f.hunks || []).map((h) => {
           const linesHtml = (h.lines || []).map((ln) => {
             const cls = ln.startsWith("+") ? "add" : ln.startsWith("-") ? "del" : "";
@@ -725,19 +761,26 @@
     });
     el.diffContainer.querySelectorAll("[data-review-file]").forEach((b) => {
       b.onclick = async () => {
+        try {
+        const path = b.dataset.reviewFile;
         const res = await rpc("studio/diff/mark_reviewed", {
           session_id: state.session.id,
-          path: b.dataset.reviewFile,
+          path, revision: d.files.find((file) => file.path === path)?.revision,
           reviewed: b.dataset.reviewed === "1",
         });
         state.session.reviewed_files = res.reviewed_files;
+        state.session.reviewed_revisions = res.reviewed_revisions;
         renderDiff();
+        } catch (err) { showAlert(err.message); }
       };
     });
     el.diffContainer.querySelectorAll("[data-revert-file]").forEach((b) => {
       b.onclick = async () => {
+        const path = b.dataset.revertFile;
+        if (!await confirmAction(`Revert all unstaged changes to ${path}? An untracked file will be removed.`)) return;
         try {
-          const res = await rpc("studio/diff/revert_file", { path: b.dataset.revertFile });
+          const res = await rpc("studio/diff/revert_file", {
+            path, confirm: true, revision: d.files.find((file) => file.path === path)?.revision });
           state.diff = res.diff;
           renderDiff();
         } catch (err) { showAlert(err.message); }
@@ -745,9 +788,11 @@
     });
     el.diffContainer.querySelectorAll("[data-revert-hunk]").forEach((b) => {
       b.onclick = async () => {
+        const path = b.dataset.revertHunk;
+        if (!await confirmAction(`Revert this displayed hunk in ${path}?`)) return;
         try {
           const res = await rpc("studio/diff/revert_hunk", {
-            path: b.dataset.revertHunk,
+            path, confirm: true, revision: d.files.find((file) => file.path === path)?.revision,
             hunk_index: Number(b.dataset.hunkIdx),
           });
           state.diff = res.diff;
@@ -769,6 +814,18 @@
         ${state.activeTurn ? `<button class="btn btn-sm btn-danger" id="btnCancelAll">Cancel Task</button>` : ""}
       </div>
     </div>`;
+    if (state.checkpoints.length || state.supervisor?.plan || state.session?.execution_mode === "supervisor") {
+      html += `<div class="card"><strong>Execution checkpoints</strong><div class="supervisor-controls">
+        <select class="compact-select" id="supervisorTaskPicker" aria-label="Checkpoint">
+        <option value="">Select checkpoint</option>
+        ${state.checkpoints.map((task) => `<option value="${esc(task.id)}" ${task.id === state.selectedTask ? "selected" : ""}>
+          ${esc(task.status)} · ${esc(task.task.slice(0, 52))}</option>`).join("")}
+        </select>
+        ${state.selectedTask && !state.activeTurn && state.checkpoints.find((t) => t.id === state.selectedTask)?.status !== "completed"
+          ? '<button class="btn btn-sm" id="resumeCheckpoint">Resume checkpoint</button>' : ""}
+        ${state.activeTurn && state.supervisor ? '<button class="btn btn-sm" id="pauseSupervisor">Pause at safe point</button>' : ""}
+        </div>${state.supervisor?.plan ? supervisorProgress(state.supervisor, true) : ""}</div>`;
+    }
 
     if (state.activeTurn) {
       html += `<div class="card">
@@ -794,10 +851,28 @@
           <div class="muted">${esc(w.provider)} · <strong>${esc(w.slug)}</strong> · reasoning: <strong>${esc(w.effort)}</strong>${w.worker_pid ? ` · PID ${w.worker_pid}` : ""}</div>
           ${w.task ? `<div style="font-size:11.5px;">Task: ${esc(w.task.slice(0, 200))}</div>` : ""}
           <div class="muted">Started: ${esc(w.started || "")}${w.finished ? ` · Finished: ${esc(w.finished)}` : ""}</div>
+          ${w.duration_seconds != null ? `<div class="muted">Duration ${esc(w.duration_seconds)}s</div>` : ""}
+          ${w.permission?.label ? `<div class="muted">${esc(w.permission.label)}</div>` : ""}
+          ${state.supervisor && state.activeTurn && (w.status === "starting" || w.status === "running")
+            ? `<button class="btn btn-sm btn-danger" data-stop-agent="${esc(w.id)}">Stop agent</button>` : ""}
+          ${w.result?.summary ? `<details><summary>Agent output</summary><p>${esc(w.result.summary)}</p></details>` : ""}
         </div>`;
       }).join("");
     }
     el.agentsContainer.innerHTML = html;
+    const picker = document.getElementById("supervisorTaskPicker");
+    if (picker) picker.onchange = () => openCheckpoint(picker.value);
+    document.getElementById("resumeCheckpoint")?.addEventListener("click", resumeCheckpoint);
+    document.getElementById("pauseSupervisor")?.addEventListener("click", () => controlSupervisor("pause"));
+    el.agentsContainer.querySelectorAll("[data-stop-agent]").forEach((button) => {
+      button.onclick = () => controlSupervisor("stop", button.dataset.stopAgent);
+    });
+    el.agentsContainer.querySelectorAll("[data-retry-node]").forEach((button) => {
+      button.onclick = () => updateNode(button.dataset.retryNode, { retry: true });
+    });
+    el.agentsContainer.querySelectorAll("[data-reassign-node]").forEach((select) => {
+      select.onchange = () => updateNode(select.dataset.reassignNode, { model: select.value });
+    });
     const ref = document.getElementById("btnRefreshAgents");
     if (ref) ref.onclick = refreshWorkers;
     const cancelBtn = document.getElementById("btnCancelAll");
@@ -813,6 +888,98 @@
         inp.value = "";
       } catch (e) { showAlert(e.message); }
     };
+  }
+
+  function supervisorProgress(entry, controls) {
+    const plan = entry.plan;
+    const nodes = plan.subtasks || [];
+    const done = nodes.filter((node) => node.status === "completed").length;
+    const models = state.catalog.raw_models || [];
+    const editable = controls && !state.activeTurn && state.checkpoints.some(
+      (t) => t.id === state.selectedTask && t.status !== "completed");
+    return `<details class="activity-details" open>
+      <summary>Execution plan · ${done}/${nodes.length} completed · ${esc(entry.status || "")}</summary>
+      <div class="muted">Supervisor ${esc(plan.supervisor_provider || "")} ${esc(plan.supervisor_model || "")}
+       / ${esc(plan.supervisor_effort || "")} · ${esc(plan.execution_profile || "")}</div>
+      ${entry.remaining ? `<div class="muted">Remaining · ${esc(entry.remaining.total)} calls ·
+        ${esc(entry.remaining.supervisor)} Supervisor · ${esc(entry.remaining.workers)} workers</div>` : ""}
+      ${(plan.acceptance_criteria || []).length ? `<ul>${plan.acceptance_criteria.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+      ${nodes.map((n) => `<div class="supervisor-step">
+        <strong>${esc(n.assigned_role)}</strong> · ${esc(n.status)}
+        <div>${esc(n.assignment)}</div><div class="muted">${esc(n.selected_provider)}:${esc(n.selected_model)}
+        / ${esc(n.selected_effort)} · ${esc(n.access)}</div>
+        ${n.dependencies?.length ? `<div class="muted">Depends on ${esc(n.dependencies.join(", "))}</div>` : ""}
+        ${n.result_summary ? `<details><summary>Subtask output</summary>
+          <div>${esc(n.result_summary)}</div></details>` : ""}
+        ${(n.completion_evidence || []).map((e) => `<div class="muted">
+          ${e.kind === "git" ? `Git diff check ${e.diff_check ? "passed" : "failed"} · ${esc(e.changed_paths.join(", "))}` :
+            `${esc(e.command)} · exit ${esc(e.exit_code)}`}</div>`).join("")}
+        ${editable && ["queued", "failed", "blocked"].includes(n.status) ? `<div class="supervisor-controls">
+          ${n.status !== "queued" ? `<button class="btn btn-sm" data-retry-node="${esc(n.id)}">Retry subtask</button>` : ""}
+          <select class="compact-select" data-reassign-node="${esc(n.id)}" aria-label="Reassign model">
+            <option value="">Reassign model</option>
+            ${models.filter((m) => m.provider === plan.supervisor_provider ||
+              state.session?.allow_cross_provider && state.session.supervisor?.providers?.includes(m.provider))
+              .filter((m) => !n.required_capabilities?.includes("terminal") || m.provider === "codex").map((m) => {
+              const pin = `${m.provider}:${m.slug}:${m.effort}`;
+              return `<option value="${esc(pin)}">${esc(pin)}</option>`;
+            }).join("")}
+          </select></div>` : ""}
+        </div>`).join("")}
+      ${(plan.decisions || []).at(-1)?.summary ? `<div>${esc(plan.decisions.at(-1).summary)}</div>` : ""}
+      </details>`;
+  }
+
+  async function refreshCheckpoints() {
+    if (!state.session) return;
+    const sid = state.session.id;
+    try {
+      const result = await rpc("studio/task/list", { session_id: sid });
+      if (state.session?.id !== sid) return;
+      state.checkpoints = result.tasks || [];
+      renderAgents();
+    } catch (error) { showAlert(error.message); }
+  }
+
+  async function openCheckpoint(taskId) {
+    state.selectedTask = taskId || null;
+    if (!taskId) { if (!state.activeTurn) state.supervisor = null; renderAgents(); return; }
+    try {
+      const task = await rpc("studio/task/get", { session_id: state.session.id, task_id: taskId });
+      if (state.selectedTask !== taskId) return;
+      state.supervisor = task.plan ? { plan: task.plan, status: task.supervisor_status, remaining: task.remaining_budget,
+        task_id: task.id } : null;
+      renderAgents();
+    } catch (error) { showAlert(error.message); }
+  }
+
+  async function resumeCheckpoint() {
+    if (!state.session || !state.selectedTask || state.activeTurn) return;
+    const turn = beginTurn(state.session.id);
+    try {
+      await rpc("studio/prompt", { session_id: turn.sessionId, resume: true, task_id: state.selectedTask, blocking: false });
+      renderAgents();
+    } catch (error) {
+      state.activeTurn = null;
+      el.btnSend.textContent = "Send";
+      el.btnStop.style.display = "none";
+      renderSelectors();
+      showAlert(error.message);
+    }
+  }
+
+  async function controlSupervisor(action, value) {
+    try {
+      await rpc("studio/supervisor/control", { session_id: state.session.id, action, value });
+      if (action === "pause") showAlert("Pause requested. Current workers can finish before pausing.", "info");
+    } catch (error) { showAlert(error.message); }
+  }
+
+  async function updateNode(subtaskId, updates) {
+    try {
+      await rpc("studio/task/edit", { session_id: state.session.id, task_id: state.selectedTask, subtask_id: subtaskId, updates });
+      await openCheckpoint(state.selectedTask);
+    } catch (error) { showAlert(error.message); }
   }
 
   function renderUsage() {
@@ -893,6 +1060,9 @@
         <div class="muted">Codex: <code>${esc((st.paths || {}).codex || "not configured")}</code></div>
         <div class="muted">Antigravity: <code>${esc((st.paths || {}).agy || "not configured")}</code></div>
         <div class="muted">Git: <code>${esc(st.git_path || "auto")}</code></div>
+        ${Object.entries(state.catalog.accounts || {}).map(([provider, account]) =>
+          `<div class="muted">${esc(provider)} account · ${account.label ? esc(account.label) : "identity unavailable"}
+          ${account.checked_at ? ` · ${esc(account.checked_at)}` : ""}</div>`).join("")}
       </div>
 
       <div class="card">
@@ -920,8 +1090,8 @@
           <div class="field"><label>Quota Cache Seconds (120-3600)</label>
             <input id="setCacheSec" type="number" class="compact-input" min="120" max="3600" value="${esc(st.quota_cache_seconds)}" />
           </div>
-          <div class="field"><label>Custom Deny Path Globs (comma-separated, layered on mandatory security)</label>
-            <input id="setDenyGlobs" class="compact-input" value="${esc(((sp.custom_rules || {}).deny_paths || []).join(", "))}" placeholder="e.g. deploy/**, infra/**" />
+          <div class="field"><label>Custom deny paths (literal, project-relative, comma-separated)</label>
+            <input id="setDenyGlobs" class="compact-input" value="${esc(((sp.custom_rules || {}).deny_paths || []).join(", "))}" placeholder="e.g. infra/settings.yml" />
           </div>
           <div class="field"><label>Theme Preference</label>
             <select id="setTheme" class="compact-select">
@@ -937,6 +1107,9 @@
         </div>
       </div>
 
+      <div class="card" id="supervisorSettings"></div>
+      <div class="card" id="projectMemory"></div>
+
       <div class="card">
         <div class="card-title"><span>Installed Skills (${skills.length}) & MCP Servers (${mcps.length})</span></div>
         <div class="muted">Read-only inspection. Remote MCP connectors stay disabled inside isolated RzaAI workers for safety.</div>
@@ -947,6 +1120,8 @@
     document.getElementById("setDefProv").value = sp.default_provider || "auto";
     document.getElementById("setDefPerm").value = sp.default_permission_mode || "ask";
     document.getElementById("setTheme").value = sp.theme || "auto";
+    renderSupervisorSettings();
+    renderProjectMemory();
 
     document.getElementById("btnSaveSettings").onclick = async () => {
       try {
@@ -976,6 +1151,114 @@
         showAlert(res.note || "Cache cleared.", "info");
       } catch (e) { showAlert(e.message); }
     };
+  }
+
+  const budgetFields = [
+    ["total", "Total model calls", 6, 2, 24], ["supervisor", "Supervisor calls", 3, 1, 10],
+    ["workers", "Worker calls", 4, 1, 18], ["parallel", "Concurrent read-only workers", 2, 1, 4],
+    ["corrections", "Correction cycles", 1, 0, 4], ["replans", "Replanning cycles", 1, 0, 4],
+    ["worker_timeout", "Worker timeout (seconds)", 240, 10, 3600], ["overall_timeout", "Task timeout (seconds)", 900, 20, 7200],
+    ["reserve", "Extra weekly reserve (%)", 0, 0, 50],
+  ];
+
+  function renderSupervisorSettings() {
+    const target = document.getElementById("supervisorSettings");
+    if (!target) return;
+    const session = state.session || {};
+    const settings = session.supervisor || {};
+    const prefs = state.settings?.studio || {};
+    const defaultModel = prefs.default_supervisor?.model || "";
+    const modelOptions = (state.catalog.raw_models || []).map(
+      (m) => `${m.provider}:${m.slug}:${m.effort}`).map((pin) =>
+      `<option value="${esc(pin)}" ${pin === defaultModel ? "selected" : ""}>${esc(pin)}</option>`).join("");
+    target.innerHTML = `<strong>Supervisor and provider consent</strong>
+      <p class="muted">Allowed providers may receive the task objective, relevant file references and dependency summaries.
+      Editor selections, attachment excerpts and stored conversation context stay with the original Supervisor provider.</p>
+      <label class="supervisor-setting"><input type="checkbox" id="crossProvider" ${session.allow_cross_provider ? "checked" : ""}>
+        Allow cross-provider continuation</label>
+      ${["codex", "agy"].map((p) => `<label class="supervisor-setting">
+        <input type="checkbox" data-allow-provider="${p}" ${settings.providers?.includes(p) ? "checked" : ""}>
+        Allow ${p === "codex" ? "Codex" : "Antigravity"} workers</label>`).join("")}
+      <details><summary>Supervisor budget</summary>${budgetFields.map(([key, label, initial, min, max]) =>
+        `<label class="supervisor-setting">${label} <input type="number" class="compact-input" data-budget="${key}"
+          min="${min}" max="${max}" value="${esc(settings.limits?.[key] ?? initial)}"></label>`).join("")}</details>
+      <button type="button" class="btn btn-sm" id="saveSupervisorSettings" ${state.activeTurn ? "disabled" : ""}>Save session settings</button>
+      <details><summary>Defaults for new chats</summary>
+        <label class="supervisor-setting">Execution mode <select id="defaultExecution" class="compact-select">
+          <option value="standard">Standard</option><option value="supervisor" ${prefs.default_execution_mode === "supervisor" ? "selected" : ""}>Supervisor</option></select></label>
+        <label class="supervisor-setting">Supervisor pin <select id="defaultSupervisorModel" class="compact-select">
+          <option value="">Select a model</option>${modelOptions}</select></label>
+        <button type="button" class="btn btn-sm" id="saveSupervisorDefaults">Save defaults</button>
+      </details>`;
+    document.getElementById("saveSupervisorSettings").onclick = async () => {
+      const cross = document.getElementById("crossProvider").checked;
+      if (cross && !session.allow_cross_provider &&
+          !await confirmAction("Allow the selected providers to receive bounded task context from this workspace?")) return;
+      const providers = Array.from(target.querySelectorAll("[data-allow-provider]:checked")).map((input) => input.dataset.allowProvider);
+      const limits = Object.fromEntries(Array.from(target.querySelectorAll("[data-budget]")).map(
+        (input) => [input.dataset.budget, input.valueAsNumber]));
+      await saveSelection({ allow_cross_provider: cross, supervisor: { providers, limits } });
+    };
+    document.getElementById("saveSupervisorDefaults").onclick = async () => {
+      try {
+        state.settings = await rpc("studio/settings/update", { settings: { studio: {
+          default_execution_mode: document.getElementById("defaultExecution").value,
+          default_supervisor: { model: document.getElementById("defaultSupervisorModel").value || null },
+        } } });
+        showAlert("Defaults saved.", "info");
+      } catch (error) { showAlert(error.message); }
+    };
+  }
+
+  async function renderProjectMemory() {
+    const target = document.getElementById("projectMemory");
+    if (!target) return;
+    try {
+      const memory = await rpc("studio/memory/get");
+      const performance = await rpc("studio/performance/get");
+      if (!target.isConnected) return;
+      target.innerHTML = `<details><summary>Project memory and model observations</summary>
+        <label class="supervisor-setting"><input type="checkbox" id="enableMemory" ${memory.enabled ? "checked" : ""}> Use project memory</label>
+        <textarea class="prompt-box" id="memoryText" maxlength="800" aria-label="Project note" placeholder="Project note"></textarea>
+        <label class="supervisor-setting"><input type="checkbox" id="keepMemory"> Persistent</label>
+        <div class="supervisor-controls"><button class="btn btn-sm" id="addMemory">Save note</button>
+          <button class="btn btn-sm" id="clearMemory">Clear memory</button></div>
+        ${(memory.entries || []).map((entry) => `<div class="supervisor-step">
+           <p>${esc(entry.text)}</p><button class="btn btn-sm" data-edit-memory="${esc(entry.id)}">Edit</button>
+           <button class="btn btn-sm" data-remove-memory="${esc(entry.id)}">Remove</button></div>`).join("")}
+        <label class="supervisor-setting"><input type="checkbox" id="enablePerformance" ${performance.enabled ? "checked" : ""}>
+          Collect local model statistics</label>
+        <details><summary>View aggregate statistics</summary><pre>${esc(JSON.stringify(performance.days || {}, null, 2))}</pre></details>
+        <button class="btn btn-sm" id="resetPerformance">Reset statistics</button></details>`;
+      let editing = null;
+      const update = async (method, params) => {
+        try { await rpc(method, params); await renderProjectMemory(); } catch (error) { showAlert(error.message); }
+      };
+      const note = document.getElementById("memoryText");
+      const persistent = document.getElementById("keepMemory");
+      document.getElementById("enableMemory").onchange = (e) => update("studio/memory/update", { action: "enable", enabled: e.target.checked });
+      document.getElementById("addMemory").onclick = () => update("studio/memory/update",
+        { action: editing ? "edit" : "add", id: editing, text: note.value, persistent: persistent.checked });
+      document.getElementById("clearMemory").onclick = async () => {
+        if (await confirmAction("Clear the saved notes for this project?")) update("studio/memory/update", { action: "clear", confirm: true });
+      };
+      target.querySelectorAll("[data-edit-memory]").forEach((button) => { button.onclick = () => {
+        const entry = memory.entries.find((item) => item.id === button.dataset.editMemory);
+        editing = entry.id;
+        note.value = entry.text;
+        persistent.checked = entry.persistent;
+        note.focus();
+      }; });
+      target.querySelectorAll("[data-remove-memory]").forEach((button) => {
+        button.onclick = () => update("studio/memory/update", { action: "remove", id: button.dataset.removeMemory });
+      });
+      document.getElementById("enablePerformance").onchange = (e) =>
+        update("studio/performance/update", { enabled: e.target.checked });
+      document.getElementById("resetPerformance").onclick = async () => {
+        if (await confirmAction("Reset local model statistics for this project?"))
+          update("studio/performance/update", { reset: true, confirm: true });
+      };
+    } catch (error) { showAlert(error.message); }
   }
 
   function renderHistory() {
@@ -1037,7 +1320,8 @@
     });
     el.historyList.querySelectorAll("[data-del-sess]").forEach((btn) => {
       btn.onclick = async () => {
-        const res = await rpc("studio/session/delete", { session_id: btn.dataset.delSess });
+        if (!await confirmAction("Move this conversation to local Trash? Attachments are retained.")) return;
+        const res = await rpc("studio/session/delete", { session_id: btn.dataset.delSess, confirm: true });
         state.sessions = res.sessions;
         if (state.session && state.session.id === btn.dataset.delSess) {
           const created = await rpc("studio/session/new", { title: "New Session" });
@@ -1113,6 +1397,9 @@
     if (state.popup.mode === "slash") {
       el.promptInput.value = "/" + it.name + " ";
     } else if (state.popup.mode === "mention") {
+      if (it.id === "@active-file") state.ideContext.include_active = true;
+      if (it.id === "@selection") state.ideContext.include_selection = true;
+      renderContextChips();
       const val = el.promptInput.value;
       const cursor = el.promptInput.selectionStart;
       const inserted = val.slice(0, cursor).replace(/@[a-zA-Z0-9_./\\-]*$/, (it.id.startsWith("@") ? it.id : "@" + it.id) + " ");
@@ -1163,9 +1450,11 @@
     el.btnSend.disabled = !state.session || state.configSaving || state.changingSession || state.attachmentLoads > 0;
     const selected = state.permissionModes.find((mode) => mode.id === state.session?.permission_mode);
     const worker = state.activeTurn?.worker;
-    const scope = state.session?.provider_scope || "auto";
+    const supervised = state.session?.execution_mode === "supervisor";
+    const pin = supervised ? state.session?.supervisor?.model : state.session?.model;
+    const scope = supervised ? pin?.split(":")[0] || "auto" : state.session?.provider_scope || "auto";
     const blocked = selected?.unavailable_agy &&
-      (scope.startsWith("agy") || state.session?.model?.startsWith("agy:"));
+      (scope.startsWith("agy") || pin?.startsWith("agy:"));
     const display = worker?.permission;
     let status = display?.status || "idle";
     let text = display ? `Effective: ${display.label}` : "Effective: no active worker";
@@ -1188,14 +1477,20 @@
         state.drafts.delete(previous);
       }
       const draft = state.drafts.get(session.id);
-      el.promptInput.value = draft?.text || "";
-      state.pendingAttachments = draft?.attachments || [];
+      el.promptInput.value = draft?.text || session.draft || "";
+      state.pendingAttachments = draft?.attachments || session.draft_attachments || [];
       state.popup = { mode: null, items: [], selectedIndex: 0 };
       renderPopup();
       resizePrompt();
       showAlert("");
     }
     state.session = session;
+    draftRevisions.set(session.id, session.draft_revision || 0);
+    if (previous !== session.id) {
+      state.supervisor = null;
+      state.selectedTask = null;
+      if (session.followups?.length) state.followups.set(session.id, session.followups);
+    }
     renderSelectors();
     renderAttachmentChips();
     renderChat();
@@ -1210,6 +1505,7 @@
     state.changingSession = true;
     renderComposerStatus();
     try {
+      await flushDraft();
       const result = await rpc(method, params);
       selectConversation(result.session);
       if (result.sessions) state.sessions = result.sessions;
@@ -1240,6 +1536,7 @@
       if (state.session?.id === sessionId) {
         state.pendingAttachments.push(res.attachment);
         renderAttachmentChips();
+        scheduleDraft();
         showAlert("");
       } else if (res.attachment?.stored_path) {
         rpc("studio/attachment/remove", { session_id: sessionId, stored_path: res.attachment.stored_path }).catch(() => {});
@@ -1272,6 +1569,7 @@
     if (pending.length >= 4) throw new Error("The follow-up queue is full.");
     pending.push(text);
     state.followups.set(sessionId, pending);
+    scheduleDraft();
     showAlert("Follow-up saved. Review it in the composer when the current turn ends.", "info");
   }
 
@@ -1280,6 +1578,30 @@
     if (!pending?.length || el.promptInput.value.trim() || state.session?.id !== sessionId) return;
     el.promptInput.value = pending.shift();
     if (!pending.length) state.followups.delete(sessionId);
+    scheduleDraft();
+  }
+
+  let draftTimer;
+  const draftRevisions = new Map();
+  let previousDraft = Promise.resolve();
+  function flushDraft() {
+    clearTimeout(draftTimer);
+    if (!state.session) return previousDraft;
+    const sid = state.session.id;
+    const draft = el.promptInput.value;
+    const followups = [...(state.followups.get(sid) || [])];
+    const attachments = state.pendingAttachments.filter((file) => file.stored_path).map(
+      ({ stored_path, name, kind, size, mime_type }) => ({ stored_path, name, kind, size, mime_type }));
+    previousDraft = previousDraft.catch(() => {}).then(async () => {
+      const result = await rpc("studio/session/draft", { session_id: sid, text: draft, followups, attachments,
+        draft_revision: draftRevisions.get(sid) || 0 });
+      if (Number.isInteger(result.draft_revision)) draftRevisions.set(sid, result.draft_revision);
+    }).catch((error) => showAlert(error.message));
+    return previousDraft;
+  }
+  function scheduleDraft() {
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(flushDraft, 350);
   }
 
   function beginTurn(sessionId) {
@@ -1287,12 +1609,17 @@
     state.activeTurn = turn;
     el.btnStop.style.display = "inline-flex";
     el.btnSend.textContent = "Steer";
+    renderSelectors();
     return turn;
   }
 
   async function sendPrompt() {
     if (!state.session) return;
     if (state.attachmentLoads || state.changingSession || state.configSaving) return;
+    if (!state.activeTurn && state.session.execution_mode === "supervisor" && !state.session.supervisor?.model) {
+      showAlert("Select a Supervisor model and effort before sending.");
+      return;
+    }
     const text = el.promptInput.value.trim();
     if (!text && !state.pendingAttachments.length) return;
     if (state.activeTurn) {
@@ -1306,6 +1633,7 @@
         else showAlert("Steering message queued for the active Codex turn.", "info");
         el.promptInput.value = "";
       } catch (e) { showAlert(e.message); }
+      scheduleDraft();
       return;
     }
     showAlert("");
@@ -1336,6 +1664,7 @@
         context,
         blocking: false,
       });
+      scheduleDraft();
       if (res && res.local && state.activeTurn === turn) {
         if (res.new_session) {
           selectConversation(res.new_session);
@@ -1357,6 +1686,7 @@
         resizePrompt();
         state.pendingAttachments.unshift(...attachments);
         renderAttachmentChips();
+        scheduleDraft();
       }
       showAlert(err.message, "err");
       renderChat();
@@ -1384,7 +1714,12 @@
       return;
     }
     if (!state.session || (ev.session_id && ev.session_id !== state.session.id)) return;
-    if (ev.type === "message_chunk") {
+    if (ev.type === "supervisor_update") {
+      state.supervisor = ev;
+      state.selectedTask = ev.task_id;
+      renderChat();
+      renderAgents();
+    } else if (ev.type === "message_chunk") {
       if (state.activeTurn) {
         state.activeTurn.text = ev.final ? ev.text : (state.activeTurn.text ? state.activeTurn.text + "\n" + ev.text : ev.text);
         renderChat();
@@ -1452,6 +1787,7 @@
       }
       restoreFollowup(sessionId);
       refreshWorkers();
+      if (state.session?.execution_mode === "supervisor") refreshCheckpoints();
     }
   }
 
@@ -1512,6 +1848,7 @@
   async function saveSelection(updates, refresh = false) {
     if (!state.session || state.configSaving) return;
     const sessionId = state.session.id;
+    const trigger = document.activeElement?.closest("[data-choice-for]");
     state.configSaving = true;
     renderSelectors();
     try {
@@ -1525,28 +1862,47 @@
     } finally {
       state.configSaving = false;
       renderSelectors();
+      if (trigger && document.activeElement === document.body) trigger.focus();
     }
   }
 
   el.modelSelect.onchange = () => {
     const val = el.modelSelect.value;
+    if (state.session?.execution_mode === "supervisor") {
+      const [, provider, family] = val.split(":");
+      const model = (state.catalog.model_families || []).find((m) => m.provider === provider && m.family === family);
+      if (!model) return;
+      const effort = ["medium", "low", ...Object.keys(model.efforts)].find((e) => model.efforts[e]);
+      saveSelection({ supervisor: { model: `${provider}:${model.efforts[effort]}:${effort}` } }, true);
+      return;
+    }
     if (val.startsWith("scope:")) saveSelection({ provider_scope: val.slice(6), model: null }, true);
     else if (val.startsWith("model:")) saveSelection({ model: val.slice(6), reasoning: null }, true);
   };
-  el.reasoningSelect.onchange = () => saveSelection({ reasoning: el.reasoningSelect.value || null });
+  el.reasoningSelect.onchange = () => {
+    if (state.session?.execution_mode === "supervisor") {
+      const [, provider, family] = el.modelSelect.value.split(":");
+      const effort = el.reasoningSelect.value;
+      const model = (state.catalog.model_families || []).find((m) => m.provider === provider && m.family === family);
+      if (model?.efforts[effort]) saveSelection({ supervisor: { model: `${provider}:${model.efforts[effort]}:${effort}` } });
+    } else saveSelection({ reasoning: el.reasoningSelect.value || null });
+  };
+  document.getElementById("modeStandard").onclick = () => saveSelection({ execution_mode: "standard" });
+  document.getElementById("modeSupervisor").onclick = () => saveSelection({ execution_mode: "supervisor" });
+  document.getElementById("optimizationProfile").onchange = (event) =>
+    saveSelection({ supervisor: { profile: event.target.value } });
   el.permSelect.onchange = () => saveSelection({ permission_mode: el.permSelect.value });
 
   document.querySelectorAll("[data-choice-for]").forEach((button) => {
     button.onclick = () => openChoices(button);
   });
-  document.getElementById("choiceClose").onclick = () => el.choiceDialog.close();
+  document.getElementById("choiceClose").onclick = closeChoices;
   el.choiceDialog.addEventListener("click", (event) => {
-    if (event.target === el.choiceDialog) el.choiceDialog.close();
+    if (event.target === el.choiceDialog) closeChoices();
   });
-  el.choiceDialog.addEventListener("close", () => {
-    choiceTrigger?.setAttribute("aria-expanded", "false");
-    choiceTrigger?.focus();
-    choiceTrigger = null;
+  el.choiceDialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeChoices();
   });
   el.choiceDialog.addEventListener("keydown", (event) => {
     if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
@@ -1617,7 +1973,7 @@
     }
   });
 
-  el.promptInput.addEventListener("input", updatePopupFromInput);
+  el.promptInput.addEventListener("input", () => { updatePopupFromInput(); scheduleDraft(); });
   el.promptInput.addEventListener("blur", (event) => {
     if (event.relatedTarget && el.popupMenu.contains(event.relatedTarget)) return;
     if (event.relatedTarget) {
@@ -1667,6 +2023,13 @@
       state.initialized = true;
       state.projectRoot = data.project_root || data.cwd || "";
       state.session = data.session;
+      if (state.session) {
+        draftRevisions.set(state.session.id, state.session.draft_revision || 0);
+        el.promptInput.value = state.session.draft || "";
+        state.pendingAttachments = state.session.draft_attachments || [];
+        renderAttachmentChips();
+        if (state.session.followups?.length) state.followups.set(state.session.id, state.session.followups);
+      }
       state.sessions = data.sessions || [];
       mergeUsage(data.catalog || {});
       state.permissionModes = data.permission_modes || [];
