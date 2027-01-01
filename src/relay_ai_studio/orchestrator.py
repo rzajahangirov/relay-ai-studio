@@ -114,6 +114,7 @@ def local_delete_target(task, root):
         return None
     target = match[1].strip().replace("\\", "/")
     rel = Path(target)
+    root = root.resolve()
     if (rel.is_absolute() or ".." in rel.parts or not rel.name or SECRET_PATH.search(target)
             or any(part.startswith(".") or part.endswith((".", " ")) for part in target.split("/"))):
         return None
@@ -172,6 +173,7 @@ def git_state(root):
 
 
 def workspace_stamp(root):
+    root = root.resolve()
     if not (root / ".git").exists():
         return None
     code, raw = git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])
@@ -203,6 +205,8 @@ def workspace_stamp(root):
 
 
 def project_context(root, cwd, directory, head):
+    root = root.resolve()
+    cwd = cwd.resolve()
     paths, fingerprint = [], []
     locations = [root] if cwd == root else [root, cwd]
     for base in locations:
@@ -223,6 +227,8 @@ def project_context(root, cwd, directory, head):
 
 
 def task_paths(task, root, cwd):
+    root = root.resolve()
+    cwd = cwd.resolve()
     references = []
     for name in re.findall(r"(?:[a-zA-Z]:[/\\]|/)?[\w.-]+(?:[/\\][\w.-]+)*\.[a-zA-Z0-9]+", task):
         candidate = Path(name)
@@ -242,6 +248,7 @@ def task_paths(task, root, cwd):
 
 
 def result_data(data, root):
+    root = root.resolve()
     if isinstance(data, str):
         data = data.strip()
         fenced = re.fullmatch(r"(?is)\x60{3}(?:json)?\s*(\{.*\})\s*\x60{3}", data)
@@ -542,11 +549,12 @@ class Scheduler:
         if rules.get("allow_paths"):
             raise WorkerError("Custom allow-path restrictions cannot be guaranteed by both providers. Use native rules.")
         denied = []
+        root = self.root.resolve()
         for rule in rules.get("deny_paths", []):
-            path = self.root / rule
+            path = root / rule
             if (not rule or any(char in rule for char in "*?()\r\n") or Path(rule).is_absolute() or
-                    ".." in Path(rule).parts or not path.resolve().is_relative_to(self.root) or
-                    path.resolve() == self.root):
+                    ".." in Path(rule).parts or not path.resolve().is_relative_to(root) or
+                    path.resolve() == root):
                 raise WorkerError("Custom deny rules require literal project-relative files or directories.")
             denied.append(path.resolve())
         if denied:
@@ -840,7 +848,7 @@ def update_exhausted_groups(state, catalog, config):
 
 
 def directory_for(root):
-    key = hashlib.sha256(os.path.normcase(str(root)).encode("utf-8")).hexdigest()[:24]
+    key = hashlib.sha256(os.path.normcase(str(root.resolve())).encode("utf-8")).hexdigest()[:24]
     directory = RUNTIME / "projects" / key
     directory.mkdir(parents=True, exist_ok=True)
     return directory

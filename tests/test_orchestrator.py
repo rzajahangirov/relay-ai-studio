@@ -201,6 +201,16 @@ class RelayTests(unittest.TestCase):
             output = {"event": "result", "result": {"status": "SUCCESS", "response": json.dumps(GOOD)}}
             parse_worker("agy", 0, json.dumps(output), "approval unavailable", self.root)
 
+    def test_project_paths_accept_noncanonical_root(self):
+        (self.root / "README.md").write_text("marker\n", encoding="utf-8")
+        subprocess.run([self.git_path, "init", "-q"], cwd=self.root, check=True)
+        subprocess.run([self.git_path, "add", "README.md"], cwd=self.root, check=True)
+        alias = self.root.parent / "missing" / ".." / self.root.name
+
+        self.assertEqual(result_data(json.dumps(GOOD), alias)["files"], ["README.md"])
+        self.assertEqual(project_context(alias, alias, self.store, "head")[0], ["README.md"])
+        self.assertIsNotNone(workspace_stamp(alias))
+
     def test_antigravity_fenced_and_structured_response(self):
         fence = chr(96) * 3
         for response in (GOOD, f"{fence}json\n{json.dumps(GOOD)}\n{fence}"):

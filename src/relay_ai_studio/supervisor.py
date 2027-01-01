@@ -109,6 +109,7 @@ def native_json(raw):
 def paths(root, values, label):
     from relay_ai_studio.orchestrator import SECRET_PATH
 
+    root = root.resolve()
     result = []
     for value in strings(values, label, 24):
         candidate = Path(value)
@@ -226,6 +227,7 @@ def invoke_provider(client, model, cwd, root, prompt, readonly, full_access, con
 def workspace_files(root):
     from relay_ai_studio.orchestrator import git, SECRET_PATH
 
+    root = root.resolve()
     code, raw = git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])
     if code:
         raise WorkerError("Unable to verify Git working tree.")

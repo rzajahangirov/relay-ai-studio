@@ -54,7 +54,7 @@ def path_allowed(value, root):
         return True
     try:
         path = Path(value)
-        return path.is_absolute() and path.resolve().is_relative_to(root)
+        return path.is_absolute() and path.resolve().is_relative_to(root.resolve())
     except (OSError, ValueError):
         return False
 

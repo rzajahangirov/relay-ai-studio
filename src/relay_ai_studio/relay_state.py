@@ -87,10 +87,11 @@ class ProjectMemory:
 
         if not self.root or not reference or SECRET_PATH.search(reference):
             return None
+        root = self.root.resolve()
         component = Path(reference)
-        path = (self.root / component).resolve()
-        if component.is_absolute() or not path.is_relative_to(self.root) or not path.is_file() or (
-                (self.root / component).is_symlink() or path.stat().st_size > 1_000_000):
+        path = (root / component).resolve()
+        if component.is_absolute() or not path.is_relative_to(root) or not path.is_file() or (
+                (root / component).is_symlink() or path.stat().st_size > 1_000_000):
             return None
         with path.open("rb") as stream:
             return hashlib.file_digest(stream, "sha256").hexdigest()
