@@ -3,17 +3,24 @@
 **Relay AI Studio** is a local, privacy-focused, multi-provider AI development studio and orchestrator that brings **Codex** and **Antigravity** into **IntelliJ IDEA**, **Antigravity IDE**, **VS Code**, and **ACP-compatible IDEs** through a single shared backend.
 
 > **Status & Verification Transparency:**
-> - **Latest stable release:** `v1.4.0` (on `main`)
-> - **Current development branch:** `release/1.5.0-dev` (`1.5.0-dev` — isolated parallel Git worktrees, Global + Project Memory, Performance Analytics, native read-only Codex thread resume, Supervisor CLI)
-> - Core orchestration, ACP protocol, Studio JSON-RPC, permissions, Git diff/revert, migration, Node UI, and Chromium responsive UI tests (320 / 346 / 400 / 720 px) are verified locally with deterministic mocks and temporary Git repositories. Native IDE runtime and live multi-provider end-to-end execution require local authenticated provider CLIs.
+> - **Current `main` branch:** `1.5.0` (merged via PR #1 — includes isolated parallel Git worktrees, Global & Project Memory, Performance Analytics, account-aware native read-only Codex thread resume, Supervisor CLI, shared Settings UI, and Windows CI path validation fixes; latest published Git tag: `v1.4.0`).
+> - Core orchestration, parallel worktrees, scoped memory, performance analytics, ACP protocol, Studio JSON-RPC, permissions, Git diff/revert, migration, Node UI, and Chromium responsive UI tests (320 / 346 / 400 / 720 px) are verified locally with deterministic mocks and temporary Git repositories. Native IDE runtime and live multi-provider end-to-end execution require local authenticated provider CLIs.
 
 ---
 
 ## Key Capabilities
 
-- **Dual-Mode Execution:**
+- **Dual-Mode Execution & Supervisor CLI:**
   - **Standard Mode:** Tiered automatic routing, manual model/reasoning pins, quota-aware scheduling, and bounded checkpoint recovery.
-  - **Supervisor Mode:** Model-driven DAG planning, bounded parallel read-only inspection, strict file ownership verification, acceptance criteria tracking, and opt-in local memory & performance observations.
+  - **Supervisor Mode:** Model-driven DAG planning, bounded parallel read-only inspection, strict file ownership verification, acceptance criteria tracking, and CLI orchestration (`relay-ai supervisor --session-id <id>`, `relay-ai resume --task-id <id>` via `src/relay_ai_studio/relay_cli.py`).
+- **Isolated Parallel Git Worktrees (`src/relay_ai_studio/relay_worktree.py`):**
+  - Runs non-overlapping `file_ownership` write subtasks in detached Git worktrees, automatically serializes overlapping paths, verifies compare-before-write integration with atomic multi-file rollback on conflict, preserves unrelated user edits/staged/untracked files, and supports idempotent partial-patch recovery.
+- **Global & Project Memory (`src/relay_ai_studio/relay_state.py`):**
+  - Separates `global` and `project` memory scopes with deduplication, topic conflict detection, source-hash stale/outdated detection, secret-path/content blocking, edit/remove/clear controls, and bounded (≤4 entries) prompt context injection.
+- **Performance Analytics & Adaptive Routing (`src/relay_ai_studio/relay_state.py`, `supervisor.py`):**
+  - Tracks real measured outcome counters, execution duration, test exit-code attribution, and operator feedback (`helpful` / `needs-work`) with recency-weighted confidence tiers surfaced to Supervisor routing decisions.
+- **Account-Aware Codex Native Resume (`src/relay_ai_studio/live_workers.py`):**
+  - Supports verified same-account read-only Codex `thread/resume`, aborts/invalidates on mid-turn `account/updated` mismatches, and falls back to compact portable checkpoint recovery when native resume is unavailable (including Antigravity where the CLI does not expose a structured account ID).
 - **IDE-Native Integrations (Single Shared Backend):**
   - **VS Code & Antigravity IDE extension** (`extensions/vscode/`) — Activity Bar sidebar view, editor panel, `@active-file` / `@selection` context, native side-by-side Git diff, file/folder attachment picker.
   - **IntelliJ IDEA plugin** (`extensions/intellij/`, ID `com.relayai.studio`) — JCEF Tool Window (with native Swing fallback), Look-and-Feel theme sync, native `DiffManager` & `FileChooser` integration.
@@ -24,6 +31,7 @@
   - Real-time approval cards (`Approve Once`, `Approve for Session`, `Deny`, `Cancel`), `Read-only`, `Workspace Access`, `Ask for Approval`, `Full Access` (Codex workspace sandbox only, explicit confirmation), `Plan`, and `Custom rules`.
   - Visual Git diff review with safe per-file and per-hunk revert preserving unrelated edits and staged snapshots.
   - Quota & usage dashboard with freshness indicators (`CURRENT` / `STALE` / `UNAVAILABLE`) and configurable weekly quota reserve.
+  - Shared **Settings UI** with **Accounts**, **Global & Project Memory**, and **Performance Analytics** panels across VS Code, Antigravity IDE, and IntelliJ IDEA.
   - 19 searchable `/` slash commands and `@` workspace context mentions (zero AI tokens for local commands).
 - **Security-First Local Architecture:**
   - Reuses existing subscription-backed local Codex and Antigravity CLIs — no third-party relay servers, no credential storage in repo or backups, no nested workers, strict secret-path filtering, and Windows Job Object / POSIX process-group cleanup.
@@ -64,6 +72,8 @@ relay-ai --help
 relay-ai status
 relay-ai acp
 relay-ai studio --cwd /path/to/your/project
+relay-ai supervisor --session-id <session-id> "Inspect and implement the requested change"
+relay-ai resume --task-id <task-id>
 ```
 
 > Backward compatibility: `ai-work` is preserved as an alias for `relay-ai`. See [docs/MIGRATION.md](docs/MIGRATION.md) if upgrading from a legacy `RzaAI` installation.
@@ -121,4 +131,4 @@ python tests/ui/test_studio_browser.py
 
 ## License
 
-License selection is pending maintainer approval. No license is granted until a `LICENSE` file is added to this repository.
+This project is licensed under the [MIT License](LICENSE).
