@@ -14,7 +14,8 @@ from relay_ai_studio.processes import ProjectLock
 
 FILES = (
     "orchestrator.py", "providers.py", "live_workers.py", "studio_core.py", "acp_server.py",
-    "supervisor.py", "relay_state.py", "studio_ui/index.html", "studio_ui/styles.css", "studio_ui/app.js",
+    "supervisor.py", "relay_state.py", "relay_worktree.py", "relay_cli.py",
+    "studio_ui/index.html", "studio_ui/styles.css", "studio_ui/app.js",
 )
 
 

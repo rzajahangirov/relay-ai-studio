@@ -54,7 +54,7 @@ def path_allowed(value, root):
         return True
     try:
         path = Path(value)
-        return path.is_absolute() and path.resolve().is_relative_to(root)
+        return path.is_absolute() and path.resolve().is_relative_to(root.resolve())
     except (OSError, ValueError):
         return False
 
@@ -83,12 +83,14 @@ def approval_choices(method, params, root, readonly):
 
 class CodexTurn:
     def __init__(self, process, control, external_stop, root, readonly, schema, classify, *,
-                 deny_escalation=False, expected_account=None, account_home=None):
+                 deny_escalation=False, expected_account=None, account_home=None, isolated=False):
         self.process, self.control, self.external_stop = process, control, external_stop
         self.root, self.readonly, self.schema, self.classify = root, readonly, schema, classify
-        self.deny_escalation = deny_escalation
+        self.deny_escalation = deny_escalation or isolated
+        self.isolated = isolated
         self.expected_account = expected_account
         self.account_home = account_home
+        self.account_changed = False
         self.counter = 0
         self.thread = self.turn = None
         self.final = None
@@ -150,6 +152,9 @@ class CodexTurn:
             if event.get("id") == request_id and "method" not in event:
                 if "error" in event:
                     message = str(event["error"].get("message", "")) if isinstance(event["error"], dict) else ""
+                    if method == "thread/resume" and re.search(r"not found|no rollout|unknown thread|not persisted",
+                                                              message, re.I):
+                        raise WorkerError("native thread unavailable")
                     self.emit("provider", f"{method}: {message or 'request rejected'}")
                     raise WorkerError(self.classify(message))
                 return event.get("result", {})
@@ -189,7 +194,8 @@ class CodexTurn:
                 supported = params.get("availableDecisions")
                 decision = "cancel" if isinstance(supported, list) and "decline" not in supported else "decline"
                 self.response(request_id, {"decision": decision})
-                raise WorkerError("Codex requested escalation outside the Full Access sandbox. Access was denied.")
+                scope = "isolated worktree" if self.isolated else "Full Access"
+                raise WorkerError(f"Codex requested escalation outside the {scope} sandbox. Access was denied.")
             choices = approval_choices(method, params, self.root, self.readonly)
             self.approvals[request_id] = choices
             files = self.file_items.get(params.get("itemId"), [])
@@ -209,6 +215,13 @@ class CodexTurn:
 
     def event(self, event):
         method, params = event.get("method"), event.get("params") or {}
+        if method == "account/updated" and self.expected_account:
+            from relay_ai_studio.orchestrator import invalidate_account
+            invalidate_account("codex")
+            self.emit("account-change", "Codex account metadata must be rechecked.")
+            self.account_changed = True
+            if self.turn:
+                raise WorkerError("Codex reported an account change during execution. Refresh Accounts before resuming.")
         request_id = event.get("id")
         if method and request_id is not None:
             self.server_request(request_id, method, params)
@@ -239,6 +252,13 @@ class CodexTurn:
             resolved = params.get("requestId")
             if self.approvals.pop(resolved, None) is not None:
                 self.emit("approval-resolved", f"{resolved} · resolved by Codex", approval_id=resolved)
+        elif method == "thread/tokenUsage/updated":
+            if self.turn and params.get("turnId") == self.turn and params.get("threadId") == self.thread:
+                last = (params.get("tokenUsage") or {}).get("last") or {}
+                usable = {key: last[key] for key in ("inputTokens", "cachedInputTokens", "outputTokens")
+                          if type(last.get(key)) is int and 0 <= last[key] <= 10_000_000}
+                if usable:
+                    self.emit("turn-usage", "", tokens=usable, measurement="codex-last-sample")
         elif method == "account/rateLimits/updated":
             self.emit("quota", "", limits=params)
         elif method == "error":
@@ -307,23 +327,34 @@ class CodexTurn:
         elif kind == "plan" and completed and item.get("text"):
             self.emit("plan", item["text"])
 
-    def run(self, model, cwd, prompt, seconds, parse, images=None):
+    def run(self, model, cwd, prompt, seconds, parse, images=None, *, persist_native=False, native_thread=None):
         deadline = time.monotonic() + seconds
         try:
             self.call("initialize", {"clientInfo": {"name": "relay-ai-studio", "version": "2.0"},
                                      "capabilities": {"experimentalApi": True}}, deadline)
             self.send({"method": "initialized", "params": {}})
-            if self.expected_account:
-                from relay_ai_studio.providers import account_fingerprint
-                account = self.call("account/read", {"refreshToken": False}, deadline).get("account") or {}
-                if account.get("type") != "chatgpt" or account_fingerprint(account, self.account_home) != self.expected_account:
-                    raise WorkerError("Codex account changed. Refresh provider metadata before resuming.")
+            self.confirm_account(deadline)
+            persist = bool(persist_native and self.expected_account and self.readonly and self.deny_escalation)
             params = {"cwd": str(cwd), "model": model.slug,
-                "permissions": "relay-orchestrator", "ephemeral": True, "allowProviderModelFallback": False,
-                "runtimeWorkspaceRoots": [str(cwd)], "serviceTier": "default", "approvalsReviewer": "user"}
+                "permissions": "relay-orchestrator", "ephemeral": not persist, "allowProviderModelFallback": False,
+                "runtimeWorkspaceRoots": [str(self.root if self.isolated else cwd)],
+                "serviceTier": "default", "approvalsReviewer": "user"}
             if self.deny_escalation:
                 params["approvalPolicy"] = "never"
-            reply = self.call("thread/start", params, deadline)
+            replied_natively = False
+            if persist and isinstance(native_thread, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,120}", native_thread):
+                resume = {key: value for key, value in params.items()
+                          if key not in {"ephemeral", "allowProviderModelFallback"}}
+                resume.update(threadId=native_thread, excludeTurns=True)
+                try:
+                    reply = self.call("thread/resume", resume, deadline)
+                    replied_natively = True
+                except WorkerError as exc:
+                    if str(exc) != "native thread unavailable":
+                        raise
+                    self.emit("provider", "Native thread unavailable. Starting with Relay portable context.")
+            if not replied_natively:
+                reply = self.call("thread/start", params, deadline)
             self.thread = reply["thread"]["id"]
             profile = reply.get("activePermissionProfile") or {}
             if profile.get("id") != "relay-orchestrator" or reply.get("model") != model.slug:
@@ -336,19 +367,37 @@ class CodexTurn:
                 raise WorkerError("Codex did not confirm the requested sandbox restrictions.")
             if self.deny_escalation:
                 if reply.get("approvalPolicy") != "never":
-                    raise WorkerError("Codex policy did not permit Full Access without escalation prompts.")
+                    raise WorkerError(
+                        "Codex did not confirm the requested no-escalation policy for isolated writes."
+                        if self.isolated else "Codex did not permit Full Access."
+                    )
                 if not self.readonly and sandbox.get("type") != "workspaceWrite":
                     raise WorkerError("Codex policy limits this workspace to Read-only.")
                 if sandbox["type"] == "workspaceWrite" and sandbox.get("networkAccess") is not False:
                     raise WorkerError("Codex did not confirm that worker network access is disabled.")
+            if persist or self.isolated:
+                reported_cwd = reply.get("cwd")
+                if not reported_cwd or Path(reported_cwd).resolve() != Path(cwd).resolve():
+                    raise WorkerError("Codex did not confirm the requested thread workspace.")
+            if persist:
+                if replied_natively and self.thread != native_thread:
+                    raise WorkerError("Codex returned a different native thread.")
+                if not re.fullmatch(r"[a-zA-Z0-9_-]{1,120}", self.thread):
+                    raise WorkerError("Codex returned an invalid native thread identifier.")
+                self.emit("native-thread", "Existing native thread resumed." if replied_natively else
+                          "Persistent Codex thread opened.", thread_id=self.thread, resumed=replied_natively)
             label = "Read-only" if sandbox["type"] == "readOnly" else "Workspace Access"
-            if self.deny_escalation and not self.readonly:
+            if self.isolated and not self.readonly:
+                label = "Workspace Access · isolated worktree"
+            elif self.deny_escalation and not self.readonly:
                 label = "Full Access · workspace sandbox"
             self.emit("permission", label, permission={
                 "status": "active", "label": label, "provider": "codex",
                 "sandbox": sandbox["type"], "approval_policy": reply.get("approvalPolicy"),
             })
             self.emit("provider", f'Codex approval policy · {reply.get("approvalPolicy", "server default")}')
+            if self.account_changed:
+                self.confirm_account(deadline)
             result = self.call("turn/start", {"threadId": self.thread, "cwd": str(cwd),
                 "input": message_input(prompt, images), "model": model.slug, "effort": model.effort,
                 "outputSchema": self.schema}, deadline)
@@ -371,6 +420,19 @@ class CodexTurn:
                     self.request("thread/unsubscribe", {"threadId": self.thread})
                 except OSError:
                     pass
+
+    def confirm_account(self, deadline):
+        if not self.expected_account:
+            return
+        from relay_ai_studio.orchestrator import invalidate_account
+        from relay_ai_studio.providers import account_fingerprint, codex_identity
+
+        account = codex_identity(self.call("account/read", {"refreshToken": False}, deadline))
+        if account.get("type") != "chatgpt" or account_fingerprint(account, self.account_home) != self.expected_account:
+            invalidate_account("codex")
+            self.emit("account-change", "Codex account changed.")
+            raise WorkerError("Codex account changed. Refresh provider metadata before resuming.")
+        self.account_changed = False
 
 
 def agy_turn(process, control, external_stop, prompt, seconds, parse, root, classify):

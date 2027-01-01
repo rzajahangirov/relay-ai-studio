@@ -349,6 +349,7 @@
       state.usageLoading = false;
       renderQuotaStrip();
       renderUsageIfOpen();
+      renderAccounts();
       if (state.queuedUsage) {
         const next = state.queuedUsage;
         state.queuedUsage = null;
@@ -824,6 +825,8 @@
         ${state.selectedTask && !state.activeTurn && state.checkpoints.find((t) => t.id === state.selectedTask)?.status !== "completed"
           ? '<button class="btn btn-sm" id="resumeCheckpoint">Resume checkpoint</button>' : ""}
         ${state.activeTurn && state.supervisor ? '<button class="btn btn-sm" id="pauseSupervisor">Pause at safe point</button>' : ""}
+        ${!state.activeTurn && state.supervisor?.plan && state.checkpoints.some((task) => task.id === state.selectedTask && task.status === "completed")
+          ? '<button class="btn btn-sm" data-feedback="helpful">Helpful</button><button class="btn btn-sm" data-feedback="needs-work">Needs work</button>' : ""}
         </div>${state.supervisor?.plan ? supervisorProgress(state.supervisor, true) : ""}</div>`;
     }
 
@@ -864,6 +867,16 @@
     if (picker) picker.onchange = () => openCheckpoint(picker.value);
     document.getElementById("resumeCheckpoint")?.addEventListener("click", resumeCheckpoint);
     document.getElementById("pauseSupervisor")?.addEventListener("click", () => controlSupervisor("pause"));
+    el.agentsContainer.querySelectorAll("[data-feedback]").forEach((button) => {
+      button.onclick = async () => {
+        try {
+          await rpc("studio/performance/feedback", {
+            session_id: state.session.id, task_id: state.selectedTask, rating: button.dataset.feedback,
+          });
+          showAlert("Feedback saved.", "info");
+        } catch (error) { showAlert(error.message); }
+      };
+    });
     el.agentsContainer.querySelectorAll("[data-stop-agent]").forEach((button) => {
       button.onclick = () => controlSupervisor("stop", button.dataset.stopAgent);
     });
@@ -903,12 +916,15 @@
        / ${esc(plan.supervisor_effort || "")} · ${esc(plan.execution_profile || "")}</div>
       ${entry.remaining ? `<div class="muted">Remaining · ${esc(entry.remaining.total)} calls ·
         ${esc(entry.remaining.supervisor)} Supervisor · ${esc(entry.remaining.workers)} workers</div>` : ""}
+      ${plan.isolation_notice ? `<p class="muted">${esc(plan.isolation_notice)}</p>` : ""}
       ${(plan.acceptance_criteria || []).length ? `<ul>${plan.acceptance_criteria.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
       ${nodes.map((n) => `<div class="supervisor-step">
         <strong>${esc(n.assigned_role)}</strong> · ${esc(n.status)}
         <div>${esc(n.assignment)}</div><div class="muted">${esc(n.selected_provider)}:${esc(n.selected_model)}
         / ${esc(n.selected_effort)} · ${esc(n.access)}</div>
         ${n.dependencies?.length ? `<div class="muted">Depends on ${esc(n.dependencies.join(", "))}</div>` : ""}
+        ${n.worktree ? `<div class="muted">Worktree · ${esc(n.worktree.status || "")}
+          ${n.worktree.path ? `<code>${esc(n.worktree.path)}</code>` : ""}</div>` : ""}
         ${n.result_summary ? `<details><summary>Subtask output</summary>
           <div>${esc(n.result_summary)}</div></details>` : ""}
         ${(n.completion_evidence || []).map((e) => `<div class="muted">
@@ -1060,10 +1076,8 @@
         <div class="muted">Codex: <code>${esc((st.paths || {}).codex || "not configured")}</code></div>
         <div class="muted">Antigravity: <code>${esc((st.paths || {}).agy || "not configured")}</code></div>
         <div class="muted">Git: <code>${esc(st.git_path || "auto")}</code></div>
-        ${Object.entries(state.catalog.accounts || {}).map(([provider, account]) =>
-          `<div class="muted">${esc(provider)} account · ${account.label ? esc(account.label) : "identity unavailable"}
-          ${account.checked_at ? ` · ${esc(account.checked_at)}` : ""}</div>`).join("")}
       </div>
+      <div class="card" id="accountSettings"></div>
 
       <div class="card">
         <div class="card-title"><span>Execution, Routing & Limits</span></div>
@@ -1122,6 +1136,7 @@
     document.getElementById("setTheme").value = sp.theme || "auto";
     renderSupervisorSettings();
     renderProjectMemory();
+    renderAccounts();
 
     document.getElementById("btnSaveSettings").onclick = async () => {
       try {
@@ -1155,7 +1170,7 @@
 
   const budgetFields = [
     ["total", "Total model calls", 6, 2, 24], ["supervisor", "Supervisor calls", 3, 1, 10],
-    ["workers", "Worker calls", 4, 1, 18], ["parallel", "Concurrent read-only workers", 2, 1, 4],
+    ["workers", "Worker calls", 4, 1, 18], ["parallel", "Concurrent workers", 2, 1, 4],
     ["corrections", "Correction cycles", 1, 0, 4], ["replans", "Replanning cycles", 1, 0, 4],
     ["worker_timeout", "Worker timeout (seconds)", 240, 10, 3600], ["overall_timeout", "Task timeout (seconds)", 900, 20, 7200],
     ["reserve", "Extra weekly reserve (%)", 0, 0, 50],
@@ -1179,6 +1194,9 @@
       ${["codex", "agy"].map((p) => `<label class="supervisor-setting">
         <input type="checkbox" data-allow-provider="${p}" ${settings.providers?.includes(p) ? "checked" : ""}>
         Allow ${p === "codex" ? "Codex" : "Antigravity"} workers</label>`).join("")}
+      <label class="supervisor-setting"><input type="checkbox" id="nativeResume" ${settings.native_resume ? "checked" : ""}>
+        Keep compatible read-only Codex threads for native resume</label>
+      <p class="muted">Other work uses Relay checkpoints. Native threads are stored by Codex and require the same account, model and workspace.</p>
       <details><summary>Supervisor budget</summary>${budgetFields.map(([key, label, initial, min, max]) =>
         `<label class="supervisor-setting">${label} <input type="number" class="compact-input" data-budget="${key}"
           min="${min}" max="${max}" value="${esc(settings.limits?.[key] ?? initial)}"></label>`).join("")}</details>
@@ -1197,7 +1215,8 @@
       const providers = Array.from(target.querySelectorAll("[data-allow-provider]:checked")).map((input) => input.dataset.allowProvider);
       const limits = Object.fromEntries(Array.from(target.querySelectorAll("[data-budget]")).map(
         (input) => [input.dataset.budget, input.valueAsNumber]));
-      await saveSelection({ allow_cross_provider: cross, supervisor: { providers, limits } });
+      await saveSelection({ allow_cross_provider: cross,
+        supervisor: { providers, limits, native_resume: document.getElementById("nativeResume").checked } });
     };
     document.getElementById("saveSupervisorDefaults").onclick = async () => {
       try {
@@ -1210,25 +1229,77 @@
     };
   }
 
+  function renderAccounts() {
+    const target = document.getElementById("accountSettings");
+    if (!target) return;
+    target.innerHTML = `<div class="card-title"><span>Accounts</span>
+      <button class="btn btn-sm" id="refreshAccounts" ${state.usageLoading ? "disabled" : ""}>Refresh Accounts</button></div>
+      ${[["codex", "Codex"], ["agy", "Antigravity"]].map(([provider, label]) => {
+        const account = state.catalog.accounts?.[provider];
+        const status = state.catalog.providers?.[provider] || "Status unavailable";
+        return `<div class="supervisor-step"><strong>${label}</strong> · ${esc(status)}
+          <div class="muted">${account?.identity === "verified" ? `Active profile ${esc(account.label)}` :
+            account?.identity === "previous observation" ? "Account verification pending" : "Account identity unavailable"}
+          ${account?.checked_at ? ` · Checked ${esc(account.checked_at)}` : ""}</div>
+          <div class="muted">${provider === "agy" ? "The installed CLI does not expose a supported machine-readable account ID. " : ""}
+          Manage authentication in the provider CLI with <code>${provider} login</code>. Quota details are in Usage.</div></div>`;
+      }).join("")}
+      ${state.usageError ? `<p class="muted">${esc(state.usageError)}</p>` : ""}`;
+    const refresh = document.getElementById("refreshAccounts");
+    if (refresh) refresh.onclick = () => refreshUsage(true);
+  }
+
+  let memoryScope = "project";
+
   async function renderProjectMemory() {
     const target = document.getElementById("projectMemory");
     if (!target) return;
     try {
-      const memory = await rpc("studio/memory/get");
-      const performance = await rpc("studio/performance/get");
-      if (!target.isConnected) return;
-      target.innerHTML = `<details><summary>Project memory and model observations</summary>
-        <label class="supervisor-setting"><input type="checkbox" id="enableMemory" ${memory.enabled ? "checked" : ""}> Use project memory</label>
-        <textarea class="prompt-box" id="memoryText" maxlength="800" aria-label="Project note" placeholder="Project note"></textarea>
+      const scope = memoryScope;
+      const [memory, performance] = await Promise.all([
+        rpc("studio/memory/get", { scope }), rpc("studio/performance/get"),
+      ]);
+      if (!target.isConnected || scope !== memoryScope) return;
+      const kinds = scope === "global" ? ["note", "preference", "convention"] :
+        ["note", "stack", "architecture", "convention", "preference", "business-rule", "decision",
+          "known-issue", "verified-solution", "completed-work", "pending-work"];
+      target.innerHTML = `<details id="memoryDisclosure" ${target.querySelector("#memoryDisclosure")?.open ? "open" : ""}>
+        <summary>Memory</summary>
+        <label class="supervisor-setting">Scope <select class="compact-select" id="memoryScope">
+          <option value="project">Project</option><option value="global" ${scope === "global" ? "selected" : ""}>Global</option>
+        </select></label>
+        <label class="supervisor-setting"><input type="checkbox" id="enableMemory" ${memory.enabled ? "checked" : ""}> Enable this scope</label>
+        <label class="supervisor-setting">Category <select class="compact-select" id="memoryCategory">
+          ${kinds.map((kind) => `<option value="${kind}">${kind}</option>`).join("")}</select></label>
+        <input class="compact-input" id="memoryTopic" maxlength="96" aria-label="Topic" placeholder="Topic (optional)" />
+        ${scope === "project" ? '<input class="compact-input" id="memorySource" maxlength="180" aria-label="Source path" placeholder="Project-relative source (optional)" />' : ""}
+        <textarea class="prompt-box" id="memoryText" maxlength="800" aria-label="Memory note" placeholder="Memory note"></textarea>
         <label class="supervisor-setting"><input type="checkbox" id="keepMemory"> Persistent</label>
         <div class="supervisor-controls"><button class="btn btn-sm" id="addMemory">Save note</button>
           <button class="btn btn-sm" id="clearMemory">Clear memory</button></div>
         ${(memory.entries || []).map((entry) => `<div class="supervisor-step">
-           <p>${esc(entry.text)}</p><button class="btn btn-sm" data-edit-memory="${esc(entry.id)}">Edit</button>
+           <p>${esc(entry.text)}</p>
+           <div class="muted">${esc(entry.kind || "note")} · ${esc(entry.status || "")} ·
+             ${esc(entry.verification || "")} · ${esc(entry.source || "user")}
+             ${entry.updated ? ` · ${esc(new Date(entry.updated * 1000).toLocaleString())}` : ""}
+             ${entry.persistent ? " · Persistent" : ""}</div>
+           <button class="btn btn-sm" data-edit-memory="${esc(entry.id)}">Edit</button>
            <button class="btn btn-sm" data-remove-memory="${esc(entry.id)}">Remove</button></div>`).join("")}
+        </details><details id="performanceDisclosure" ${target.querySelector("#performanceDisclosure")?.open ? "open" : ""}>
+        <summary>Performance Analytics</summary>
         <label class="supervisor-setting"><input type="checkbox" id="enablePerformance" ${performance.enabled ? "checked" : ""}>
           Collect local model statistics</label>
-        <details><summary>View aggregate statistics</summary><pre>${esc(JSON.stringify(performance.days || {}, null, 2))}</pre></details>
+        ${(performance.rows || []).map((row) => `<div class="supervisor-step">
+          <strong>${esc(row.provider)} · ${esc(row.model)} / ${esc(row.effort)}</strong>
+          <div class="muted">${esc(row.role)} · ${esc(row.category)} · ${esc(row.samples)} samples</div>
+          <div>Verified completion ${row.verified_completion_rate == null ? "unmeasured" : (row.verified_completion_rate * 100).toFixed(1) + "%"}
+            · ${esc(row.average_seconds)}s average</div>
+          <div class="muted">Observed tests: ${esc(row.test_passed)} passed, ${esc(row.test_failed)} failed
+            · Corrections: ${esc(row.corrections)}
+            ${Object.entries(row.outcomes || {}).map(([name, count]) => ` · ${esc(name)}: ${esc(count)}`).join("")}</div>
+          ${row.provider_last_samples?.count ? `<div class="muted">Provider-reported last samples:
+            ${Object.entries(row.provider_last_samples).map(([name, count]) => `${esc(name)} ${esc(count)}`).join(" · ")}</div>` : ""}
+          </div>`).join("") || '<p class="muted">No measured outcomes yet.</p>'}
         <button class="btn btn-sm" id="resetPerformance">Reset statistics</button></details>`;
       let editing = null;
       const update = async (method, params) => {
@@ -1236,21 +1307,34 @@
       };
       const note = document.getElementById("memoryText");
       const persistent = document.getElementById("keepMemory");
-      document.getElementById("enableMemory").onchange = (e) => update("studio/memory/update", { action: "enable", enabled: e.target.checked });
-      document.getElementById("addMemory").onclick = () => update("studio/memory/update",
-        { action: editing ? "edit" : "add", id: editing, text: note.value, persistent: persistent.checked });
+      const source = document.getElementById("memorySource");
+      const category = document.getElementById("memoryCategory");
+      const topic = document.getElementById("memoryTopic");
+      const updateMemory = (params) => update("studio/memory/update", { scope, ...params });
+      document.getElementById("memoryScope").onchange = (event) => {
+        memoryScope = event.target.value;
+        renderProjectMemory();
+      };
+      document.getElementById("enableMemory").onchange = (e) => updateMemory({ action: "enable", enabled: e.target.checked });
+      document.getElementById("addMemory").onclick = () => updateMemory({
+        action: editing ? "edit" : "add", id: editing, text: note.value, persistent: persistent.checked,
+        kind: category.value, topic: topic.value, source: source?.value.trim() || "user",
+      });
       document.getElementById("clearMemory").onclick = async () => {
-        if (await confirmAction("Clear the saved notes for this project?")) update("studio/memory/update", { action: "clear", confirm: true });
+        if (await confirmAction(`Clear the saved notes in ${scope} memory?`)) updateMemory({ action: "clear", confirm: true });
       };
       target.querySelectorAll("[data-edit-memory]").forEach((button) => { button.onclick = () => {
         const entry = memory.entries.find((item) => item.id === button.dataset.editMemory);
         editing = entry.id;
         note.value = entry.text;
         persistent.checked = entry.persistent;
+        category.value = entry.kind || "note";
+        topic.value = entry.topic || "";
+        if (source) source.value = entry.source && !entry.source.includes(":") && entry.source !== "user" ? entry.source : "";
         note.focus();
       }; });
       target.querySelectorAll("[data-remove-memory]").forEach((button) => {
-        button.onclick = () => update("studio/memory/update", { action: "remove", id: button.dataset.removeMemory });
+        button.onclick = () => updateMemory({ action: "remove", id: button.dataset.removeMemory });
       });
       document.getElementById("enablePerformance").onchange = (e) =>
         update("studio/performance/update", { enabled: e.target.checked });
@@ -1707,10 +1791,20 @@
 
   function handleStudioEvent(ev) {
     if (!ev) return;
+    if (ev.type === "account_update") {
+      delete state.catalog.accounts?.codex;
+      delete state.catalog.usage?.codex;
+      delete state.catalog.quotas?.codex;
+      renderQuotaStrip();
+      renderUsageIfOpen();
+      renderAccounts();
+      return;
+    }
     if (ev.type === "quota_update" && ev.usage) {
       mergeUsage(ev);
       renderQuotaStrip();
       renderUsageIfOpen();
+      renderAccounts();
       return;
     }
     if (!state.session || (ev.session_id && ev.session_id !== state.session.id)) return;

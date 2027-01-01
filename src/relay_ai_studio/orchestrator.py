@@ -114,6 +114,7 @@ def local_delete_target(task, root):
         return None
     target = match[1].strip().replace("\\", "/")
     rel = Path(target)
+    root = root.resolve()
     if (rel.is_absolute() or ".." in rel.parts or not rel.name or SECRET_PATH.search(target)
             or any(part.startswith(".") or part.endswith((".", " ")) for part in target.split("/"))):
         return None
@@ -172,6 +173,7 @@ def git_state(root):
 
 
 def workspace_stamp(root):
+    root = root.resolve()
     if not (root / ".git").exists():
         return None
     code, raw = git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])
@@ -203,6 +205,8 @@ def workspace_stamp(root):
 
 
 def project_context(root, cwd, directory, head):
+    root = root.resolve()
+    cwd = cwd.resolve()
     paths, fingerprint = [], []
     locations = [root] if cwd == root else [root, cwd]
     for base in locations:
@@ -223,6 +227,8 @@ def project_context(root, cwd, directory, head):
 
 
 def task_paths(task, root, cwd):
+    root = root.resolve()
+    cwd = cwd.resolve()
     references = []
     for name in re.findall(r"(?:[a-zA-Z]:[/\\]|/)?[\w.-]+(?:[/\\][\w.-]+)*\.[a-zA-Z0-9]+", task):
         candidate = Path(name)
@@ -242,6 +248,7 @@ def task_paths(task, root, cwd):
 
 
 def result_data(data, root):
+    root = root.resolve()
     if isinstance(data, str):
         data = data.strip()
         fenced = re.fullmatch(r"(?is)\x60{3}(?:json)?\s*(\{.*\})\s*\x60{3}", data)
@@ -542,11 +549,12 @@ class Scheduler:
         if rules.get("allow_paths"):
             raise WorkerError("Custom allow-path restrictions cannot be guaranteed by both providers. Use native rules.")
         denied = []
+        root = self.root.resolve()
         for rule in rules.get("deny_paths", []):
-            path = self.root / rule
+            path = root / rule
             if (not rule or any(char in rule for char in "*?()\r\n") or Path(rule).is_absolute() or
-                    ".." in Path(rule).parts or not path.resolve().is_relative_to(self.root) or
-                    path.resolve() == self.root):
+                    ".." in Path(rule).parts or not path.resolve().is_relative_to(root) or
+                    path.resolve() == root):
                 raise WorkerError("Custom deny rules require literal project-relative files or directories.")
             denied.append(path.resolve())
         if denied:
@@ -691,6 +699,10 @@ def account_key(catalog, group):
     return account.get("fingerprint") or account.get("observation")
 
 
+def invalidate_account(provider):
+    ACCOUNT_VIEWS.pop((str(RUNTIME), provider), None)
+
+
 def account_catalog(catalog, *, for_display=False):
     if not catalog.get("accounts") and not for_display:
         return catalog
@@ -699,6 +711,8 @@ def account_catalog(catalog, *, for_display=False):
         info = catalog.get("accounts", {}).get(provider, {})
         cached = ACCOUNT_VIEWS.get((str(RUNTIME), provider))
         verified = cached and cached == info.get("observation") and time.time() - info.get("checked_at", 0) < 25
+        if info:
+            result["accounts"][provider]["verified_in_process"] = bool(verified and info.get("fingerprint"))
         if verified and info.get("fingerprint"):
             continue
         for group in groups:
@@ -834,7 +848,7 @@ def update_exhausted_groups(state, catalog, config):
 
 
 def directory_for(root):
-    key = hashlib.sha256(os.path.normcase(str(root)).encode("utf-8")).hexdigest()[:24]
+    key = hashlib.sha256(os.path.normcase(str(root.resolve())).encode("utf-8")).hexdigest()[:24]
     directory = RUNTIME / "projects" / key
     directory.mkdir(parents=True, exist_ok=True)
     return directory
@@ -896,6 +910,7 @@ def arguments():
     parser.add_argument("--max-invocations", type=int)
     parser.add_argument("--interactive", action="store_true")
     parser.add_argument("--task-id", help="Select a saved task for resume")
+    parser.add_argument("--session-id", help="Select an existing session for Supervisor")
     parser.add_argument("words", nargs="*")
     return parser.parse_intermixed_args()
 
@@ -909,7 +924,7 @@ def handle(args, control=None, followup_id=None):
     RUNTIME.mkdir(exist_ok=True)
     client = Clients(config["paths"], HOME)
     words = list(args.words)
-    cmd = words.pop(0) if words and words[0] in {"status", "doctor", "plan", "resume", "stop"} else "run"
+    cmd = words.pop(0) if words and words[0] in {"status", "doctor", "plan", "resume", "stop", "supervisor"} else "run"
     if cmd in {"status", "doctor", "stop", "resume"} and words:
         raise WorkerError(f"{cmd} does not accept a task.")
     if cmd in {"status", "doctor"}:
@@ -940,6 +955,20 @@ def handle(args, control=None, followup_id=None):
         raise WorkerError("Start task work in a project directory outside the orchestrator and user profile root.")
     directory = directory_for(root)
     state = load(directory / "task.json", {})
+    if cmd in {"supervisor", "resume"}:
+        from relay_ai_studio.relay_state import TaskJournal
+        requested = getattr(args, "task_id", None)
+        selected = TaskJournal(directory).get(requested, unfinished=True) if requested else state
+        is_supervisor = selected and selected.get("execution_mode") == "supervisor"
+        if cmd == "supervisor" or is_supervisor:
+            from relay_ai_studio.relay_cli import supervisor_cli
+            from relay_ai_studio.studio_core import StudioEngine
+
+            if cmd == "supervisor" and not getattr(args, "session_id", None):
+                raise WorkerError("Use ai-work supervisor --session-id <id> followed by the task.")
+            sid = getattr(args, "session_id", None) if cmd == "supervisor" else selected.get("studio_session_id")
+            return supervisor_cli(StudioEngine(cwd=cwd), sid, validated_task(" ".join(words)) if cmd == "supervisor" else "",
+                                  selected["id"] if cmd == "resume" else None, terminal=control)
     if cmd == "stop":
         if not active_task(directory, state):
             print("No active Relay AI Studio task in this project.")
@@ -949,7 +978,7 @@ def handle(args, control=None, followup_id=None):
         return 0
     with ProjectLock(directory / "task.lock"):
         if cmd == "resume":
-            if args.task_id:
+            if getattr(args, "task_id", None):
                 from relay_ai_studio.relay_state import TaskJournal
                 state = TaskJournal(directory).get(args.task_id, unfinished=True)
             if not state or state["status"] == "completed":

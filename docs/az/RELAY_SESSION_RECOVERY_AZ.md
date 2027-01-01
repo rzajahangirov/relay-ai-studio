@@ -1,27 +1,26 @@
-# Relay session recovery və rollback
+# Relay session recovery və rollback (1.5.0)
 
-## Task bərpası
+## Task-ID və Native/Portable bərpa
 
-1. Eyni canonical layihəni və əvvəlki Relay session-u açın.
-2. **Agents → Execution checkpoints** bölməsində task-ı seçib planı və blocker səbəbini yoxlayın.
-3. Model/effort, provider consent və budget-i təhlükəsiz checkpoint-də tənzimləyin. Lazım olarsa failed subtask-a yeni model təyin edin və **Retry subtask** seçin.
-4. **Resume checkpoint** və ya `/resume <task-id>` istifadə edin. Relay tamamlanmış mərhələləri saxlayır, pending mərhələləri yenidən qiymətləndirir.
+1. Eyni layihədə əvvəlki Relay session-u açın və ya terminaldan `ai-work resume --task-id <task-id>` işlədin.
+2. **Codex native read-only resume:** Sessiyada `native_resume` aktivdirsə və Codex hesabının təsdiqlənmiş opaque fingerprint-i, model pin-i və iş qovluğu dəyişməyibsə, read-only mərhələlərdə `thread/resume` istifadə olunur. Thread mövcud deyilsə avtomatik portable kontekstə keçir.
+3. **Hesab dəyişikliyi qoruması:** Codex hesabı dəyişərsə (pre-turn və ya mid-turn `account/updated`), əvvəlki native thread ID-si və layihə prompt-u yeni hesaba göndərilmir — iş təhlükəsiz dayandırılır və keş etibarsızlaşdırılır.
+4. **Antigravity portable recovery:** Quraşdırılmış `agy 1.6.6` CLI maşın-oxunan sabit account ID təqdim etmədiyi üçün Antigravity sessiyaları hər zaman yığcam, icazəli Relay portable kontekst paketi ilə bərpa olunur.
+5. **Yarımçıq worktree bərpası:** Qismən tətbiq olunmuş izolyasiya patçları (`integrating` statusu) idempotent yoxlama ilə təhlükəsiz tamamlanır; əsas workspace kənardan dəyişibsə inteqrasiya təkrarlanmır.
 
-Git HEAD/index və etibarlı working tree fingerprint dəyişərsə avtomatik yazma bərpa edilmir. Gözlənilməz Git dəyişikliklərinin təsirini yoxlamaq lazım gəlir. Qəfil çöküşdə yarımçıq worker “interrupted” kimi görünə və yenidən planlanma tələb edə bilər. Checkpoint bərpası native provider thread-i yox, Relay planı, assignment və evidence-i yeni worker-ə ötürür.
+## Backup və Rollback (1.5.0 → 1.4.0)
 
-## Account A → B
+`relay_release.py` aktiv `task.lock` yoxlaması edir, əvvəlki 1.4.0 mənbəyini, `config.json`-u və runtime snapshot-ını `%USERPROFILE%\RelayAIStudio-Setup\backups\relay-1.4.0-before-1.5.0` qovluğuna köçürür və bütün faylları SHA-256 ilə yoxlayır.
 
-Hesab dəyişikliyini öz səlahiyyətli native provider login interfeysinizdə edin. Relay hesab rotasiyası etmir. Yenilənən Codex fingerprint quota və cooldown-u ayırır. Fərqli hesabın worker App Server-də hiss edilməsi input verilmədən task-ı dayandırır. Antigravity identity rəsmi structured məlumatda əlçatan deyilsə müvəqqəti quota ownership kimi təqdim edilmir. Kataloq modeliniz yeni hesabda mövcud deyilsə eyni Relay session-da uyğun pin seçin.
-
-## Backup və rollback
-
-`relay_release.py` release fayllarını atomik əvəz edir və əvvəl mövcud mənbə, config və runtime snapshot-ı yaradır. Legacy session-lar yerində qalır. Yeni task journal köhnə JSON checkpoint-ləri lazy şəkildə oxuyur. Backup provider auth cache-i kopyalamır. Local session məlumatları olan backup-ı məxfi saxlayın.
-
-Backend-i əvvəlki versiyaya qaytarmaq üçün aktiv işləri dayandırın, göstərilən backup qovluğunu seçin və aşağıdakı əmri lokal Python ilə icra edin.
+Geri qaytarmaq üçün aktiv işləri dayandırıb icra edin:
 
 ```powershell
 $python = Get-Content -Encoding UTF8 "$env:LOCALAPPDATA\RzaAI\python-path.txt"
-& $python -B "$HOME\RzaAI-Setup\relay-next\relay_release.py" restore "$env:LOCALAPPDATA\RzaAI" "<release-backup-path>"
+& $python -B "$HOME\RzaAI-Setup\relay-next-1.5\relay_release.py" restore "$env:LOCALAPPDATA\RzaAI" "$HOME\RzaAI-Setup\backups\relay-1.4.0-before-1.5.0"
 ```
 
-Sonra əvvəlki VSIX və IntelliJ ZIP-i `%LOCALAPPDATA%\RzaAI\dist`-dən quraşdırın və IDE pəncərələrini yeniləyin. Script source checksum-larını yoxlayır və yeni runtime/session fayllarını qoruyur. Config və runtime snapshot-ı tam geri qaytarmaq ayrıca manual recovery-dir. Bu əməliyyat sonradan yaranmış tarixi itirə biləcəyi üçün standart rollback runtime-a toxunmur.
+IDE paketlərini 1.4.0-a qaytarmaq üçün:
+- Antigravity IDE / VS Code: `rza-ai-studio-1.4.0.vsix` paketini `--install-extension ... --force` ilə yenidən quraşdırın.
+- IntelliJ IDEA: `%USERPROFILE%\RelayAIStudio-Setup\intellij-plugin\dist\backups\rza-ai-studio-1.4.0.jar` faylını və ya `rza-ai-studio-intellij-1.4.0.zip` arxivini bərpa edin.
+
+Standart rollback istifadəçi sessiyalarına, yaddaşa, attachment-lərə və sonradan yaranan checkpoint-lərə toxunmur.
