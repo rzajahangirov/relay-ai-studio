@@ -23,7 +23,7 @@ const messages = [];
 const window = { addEventListener() {}, __rzaPreviewBridge: (message) => messages.push(message) };
 const original = fs.readFileSync(uiFile, "utf8");
 assert.match(original, /  boot\(\);\r?\n\}\)\(\);/);
-const exposed = original.replace(/  boot\(\);\r?\n\}\)\(\);/, 
+const exposed = original.replace(/  boot\(\);\r?\n\}\)\(\);/,
   "  window.test = { state, mergeUsage, bucketState, handleStudioEvent, refreshUsage, renderUsage };\n})();");
 vm.runInNewContext(exposed, { window, document, console, setTimeout, clearTimeout, setInterval: () => 0 });
 
