@@ -1,0 +1,27 @@
+{
+  "paths": {
+    "agy": "<ABSOLUTE_PATH_TO_ANTIGRAVITY_CLI>",
+    "codex": "<ABSOLUTE_PATH_TO_CODEX_CLI>"
+  },
+  "git_path": "<ABSOLUTE_PATH_TO_GIT_EXECUTABLE>",
+  "max_invocations": 6,
+  "timeout_seconds": 240,
+  "quota_cache_seconds": 300,
+  "weekly_reserve_percent": 15,
+  "routing": {},
+  "manual_quotas": {},
+  "studio": {
+    "default_provider": "auto",
+    "default_model": null,
+    "default_reasoning": null,
+    "default_permission_mode": "ask",
+    "default_execution_mode": "standard",
+    "context_max_files": 12,
+    "context_max_chars": 32000,
+    "custom_rules": {
+      "allow_paths": [],
+      "deny_paths": []
+    },
+    "theme": "auto"
+  }
+}

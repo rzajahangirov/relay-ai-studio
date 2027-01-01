@@ -1,0 +1,11 @@
+{
+  "agent_servers": {
+    "Relay AI Studio": {
+      "type": "custom",
+      "command": "<ABSOLUTE_PATH_TO_RELAY_AI_EXECUTABLE>",
+      "args": [
+        "acp"
+      ]
+    }
+  }
+}
