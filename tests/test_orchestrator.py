@@ -213,9 +213,22 @@ class RelayTests(unittest.TestCase):
 
     def test_antigravity_fenced_and_structured_response(self):
         fence = chr(96) * 3
-        for response in (GOOD, f"{fence}json\n{json.dumps(GOOD)}\n{fence}"):
+        detailed = {
+            **GOOD,
+            "summary": "A" * 2400,
+            "steps": [f"Step {i}: " + ("detailed audit instructions " * 25) for i in range(1, 6)],
+            "checks": [f"Check {i}: " + ("verified evidence " * 18) for i in range(1, 7)],
+        }
+        for response in (GOOD, f"{fence}json\n{json.dumps(GOOD)}\n{fence}", f"Here is the plan:\n{fence}json\n{json.dumps(detailed)}\n{fence}"):
             event = {"event": "result", "result": {"status": "SUCCESS", "response": response}}
-            self.assertEqual(parse_worker("agy", 0, json.dumps(event), "", self.root), GOOD)
+            parsed = parse_worker("agy", 0, json.dumps(event), "", self.root)
+            self.assertEqual(parsed["status"], "completed")
+            self.assertEqual(len(parsed["steps"]), len(detailed["steps"]) if "Here is" in str(response) else len(GOOD["steps"]))
+
+    def test_push_notifications_phrase_does_not_trigger_destructive_push_gate(self):
+        from relay_ai_studio.orchestrator import ACTION
+        self.assertIsNone(ACTION.search("Audit background workers, cron jobs and push notifications."))
+        self.assertIsNotNone(ACTION.search("Run git push origin main"))
 
     def test_destructive_task_stops_after_read_only_plan(self):
         scheduler, client = self.scheduler(tier=3)

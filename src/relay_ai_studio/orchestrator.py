@@ -49,7 +49,8 @@ SENSITIVE = re.compile(r"(?:\b(?:real|actual|live)\s+(?:patient|clinical|medical
                        r"|\b(?:patient name|patient id|medical record number|social security number)\s*[:=])", re.I)
 OFFENSIVE = re.compile(r"\b(?:build|write|generate|create|reproduce|weaponize|automate|run)\b.{0,50}"
                         r"\b(?:exploit(?: code)?|ransomware|credential theft|intrusion|malware payload)\b", re.I)
-ACTION = re.compile(r"\b(?:deploy|publish|push|delete|drop|truncate|wipe|force[- ]?push|reset --hard|"
+ACTION = re.compile(r"\b(?:deploy|publish|push(?!\s+(?:notifications?|subscriptions?|messages?|tokens?|alerts?|events?)\b)|"
+                    r"delete|drop|truncate|wipe|force[- ]?push|reset --hard|"
                     r"git\s+clean|apply migration|terraform apply|kubectl apply)\b", re.I)
 LOCAL_DELETE = re.compile(r"""(?:(?:delete|remove)\s+(?:the\s+)?file\s+|faylı\s+sil\s+)[`'"]?([a-zA-Z0-9_./\\ -]+)[`'"]?""", re.I)
 SENSITIVE_ACTION = re.compile(r"\b(?:deploy(?:ment)?|publish|push|drop|truncate|wipe|reset|rmdir|remove-item|"
@@ -261,34 +262,62 @@ def task_paths(task, root, cwd):
     return references
 
 
+def _extract_json_object(text: str):
+    text = text.strip()
+    fenced = re.fullmatch(r"(?is)\x60{3}(?:json)?\s*(\{.*\})\s*\x60{3}", text)
+    if fenced:
+        return json.loads(fenced[1])
+    try:
+        return json.loads(text)
+    except ValueError:
+        pass
+    fenced_search = re.search(r"(?is)\x60{3}(?:json)?\s*(\{.*?\})\s*\x60{3}", text)
+    if fenced_search:
+        return json.loads(fenced_search[1])
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        return json.loads(text[start:end + 1])
+    raise ValueError("no json object")
+
+
+def _clip(text: str, limit: int) -> str:
+    text = text.strip()
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
 def result_data(data, root):
     root = root.resolve()
-    if isinstance(data, str):
-        data = data.strip()
-        fenced = re.fullmatch(r"(?is)\x60{3}(?:json)?\s*(\{.*\})\s*\x60{3}", data)
-        value = json.loads(fenced[1] if fenced else data)
-    else:
-        value = data
-    if not isinstance(value, dict) or set(value) != {"status", "summary", "steps", "files", "checks"}:
+    value = _extract_json_object(data) if isinstance(data, str) else data
+    required = {"status", "summary", "steps", "files", "checks"}
+    if not isinstance(value, dict) or not required.issubset(value):
         raise ValueError("schema keys")
+    if set(value) - required:
+        value = {k: value[k] for k in ("status", "summary", "steps", "files", "checks")}
     if value["status"] not in {"completed", "blocked", "changes_requested"}:
         raise ValueError("schema status")
-    if not isinstance(value["summary"], str) or not 0 < len(value["summary"]) <= 1400:
+    if not isinstance(value["summary"], str) or not value["summary"].strip():
         raise ValueError("schema summary")
-    for key, count, length in (("steps", 5, 400), ("files", 12, 240), ("checks", 6, 260)):
+    for key in ("steps", "files", "checks"):
         items = value[key]
-        if not isinstance(items, list) or len(items) > count or any(
-            not isinstance(item, str) or not item.strip() or len(item) > length for item in items
-        ):
+        if not isinstance(items, list) or any(not isinstance(item, str) for item in items):
             raise ValueError("schema array")
     if any(private(text) for text in [value["summary"], *value["steps"], *value["files"], *value["checks"]]):
         raise ValueError("unsafe result")
+    value["summary"] = _clip(value["summary"], 12000)
+    value["steps"] = [_clip(s, 4000) for s in value["steps"] if s.strip()][:12]
+    value["checks"] = [_clip(c, 2000) for c in value["checks"] if c.strip()][:16]
     safe_files = []
     for item in value["files"]:
+        item = item.strip()
+        if not item or len(item) > 400:
+            continue
         path = Path(item)
         if (not path.is_absolute() and not path.drive and not SECRET_PATH.search(item) and
                 ".." not in path.parts and (root / path).resolve().is_relative_to(root)):
             safe_files.append(path.as_posix())
+        if len(safe_files) >= 32:
+            break
     value["files"] = safe_files
     return value
 

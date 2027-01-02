@@ -84,23 +84,37 @@ def text(value, field, maximum=800):
     return value.strip()
 
 
-def strings(values, field, count=12):
+def strings(values, field, count=16, item_max=2000):
     if not isinstance(values, list) or len(values) > count:
         raise InvalidDecision(f"Invalid list in {field}.")
-    return [text(value, field, 400) for value in values]
+    return [text(value, field, item_max) for value in values]
 
 
 def native_json(raw):
     if isinstance(raw, str):
         raw = raw.strip()
+        if len(raw) > 96_000:
+            raise InvalidDecision("Structured output exceeds the size limit.")
         if raw.startswith(chr(96) * 3) and raw.endswith(chr(96) * 3):
             raw = raw.partition("\n")[2][:-3].strip()
-        if len(raw) > 64_000:
-            raise InvalidDecision("Structured output exceeds the size limit.")
         try:
             raw = json.loads(raw)
         except ValueError:
-            raise InvalidDecision("Model output is not valid JSON.") from None
+            fenced = re.search(r"(?is)\x60{3}(?:json)?\s*(\{.*?\})\s*\x60{3}", raw)
+            if fenced:
+                try:
+                    raw = json.loads(fenced[1])
+                except ValueError:
+                    raise InvalidDecision("Model output is not valid JSON.") from None
+            else:
+                start, end = raw.find("{"), raw.rfind("}")
+                if start != -1 and end > start:
+                    try:
+                        raw = json.loads(raw[start:end + 1])
+                    except ValueError:
+                        raise InvalidDecision("Model output is not valid JSON.") from None
+                else:
+                    raise InvalidDecision("Model output is not valid JSON.") from None
     if not isinstance(raw, dict):
         raise InvalidDecision("Structured output must be an object.")
     return raw
@@ -199,7 +213,7 @@ def worker_result(raw, root):
     data = native_json(raw)
     if data.keys() != OUTCOME["properties"].keys() or data["status"] not in ("completed", "blocked", "changes_requested"):
         raise InvalidDecision("Invalid worker outcome schema.")
-    return {"status": data["status"], "summary": text(data["summary"], "worker summary", 2600),
+    return {"status": data["status"], "summary": text(data["summary"], "worker summary", 12000),
             "files": paths(root, data["files"], "worker files"), **{
                 key: strings(data[key], key) for key in ("checks", "unresolved", "remaining_dependencies", "next_steps")}}
 
